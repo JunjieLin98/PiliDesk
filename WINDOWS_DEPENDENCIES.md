@@ -36,7 +36,7 @@ Windows 使用两个限定在插件目标内的源码补丁，由 CMake 校验�
 - `pilidesk_angle.cmake` 修正 media_kit_video 共享纹理更改尺寸时的 EGL 表面绑定。
 - `pilidesk_webview.cmake` 将 flutter_inappwebview_windows 的图形设备和合成器初始化延至首次嵌入页面，并在 Flutter 引擎关闭时释放。Release 版本保留 WIL 的错误检查与行号，省去本地源文件路径。浏览器运行时由系统提供。
 
-`tool/windows_runtime.ps1` 检查 PE 导入表，拒绝调试版 CRT，移除无引用且依赖调试运行库的旧 zlib。构建使用 Windows SDK 的 x64 `d3dcompiler_47.dll` 和 Visual C++ 的 `msvcp140.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`。这些文件以原始形式随应用部署，签名、来源、版本和 SHA-256 由脚本核验并记录在 `WINDOWS_RUNTIME.json`。分发须符合 [Windows SDK 条款](https://learn.microsoft.com/en-us/windows/win32/directx-sdk--august-2009-) 和 [Visual Studio 2022 可再发行代码条款](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) 及发行方所适用的许可。签名校验本身不能授予分发权。
+`tool/windows_runtime.ps1` 检查 PE 导入表，拒绝调试版 CRT，移除无引用且依赖调试运行库的旧 zlib。构建使用 Windows SDK 的 x64 `d3dcompiler_47.dll` 和 Visual C++ 的 `msvcp140.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`。这些文件以原始形式随应用部署，签名、来源、版本和 SHA-256 由脚本核验并记录在 `WINDOWS_RUNTIME.json`。分发须符合 [Windows SDK](https://developer.microsoft.com/en-us/windows/downloads/windows-sdk/) 和相应许可；[Microsoft 的 D3DCompiler 应用本地部署说明](https://learn.microsoft.com/en-us/windows/win32/directx-sdk--august-2009-) 是技术分发指导，而非 SDK 许可的替代。Visual C++ 文件必须符合 [Visual Studio 2022 REDIST 清单](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) 和[适用许可条款](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)。签名、镜像预装或编译成功本身不能证明发行方具有再分发许可。公开发行前仍须确认发行方适用的 Visual Studio / Build Tools 及相关 SDK 许可和 GitHub 托管工具链使用权；若无法确认，应改为用户通过 Microsoft 官方分发渠道获取先决运行库并重新验证部署。`approved_to_ship` 为 `false` 时仅允许未标记的内部资格验收，不允许正式标签打包。
 
 Flutter 中间输出可能含旧版 mpv `43b14a4`、旧版 `ANGLE.7z` 提供的图形库或 Vulkan 组件。这些文件不属于核准的 R5 组合。打包脚本用固定摘要的 R5 文件替换相关产物，拒绝多余的 PE 文件和不匹配的许可材料。
 

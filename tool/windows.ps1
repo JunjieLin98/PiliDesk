@@ -21,6 +21,8 @@ if ($Task -in 'Check', 'Build', 'Package', 'Prepare') {
         if ($LASTEXITCODE) { throw 'Windows analyzer gate regression failed' }
         & ./test/windows/release_gate_test.ps1
         & ./test/windows/final_import_gate_test.ps1
+        & python -B ./test/windows/attribution_gate.py
+        if ($LASTEXITCODE) { throw 'Windows attribution regression failed' }
         return
     }
 }
@@ -160,12 +162,12 @@ switch ($Task) {
             $fixture = Join-Path $local 'qa-archive/fixture'
             $testZip = Join-Path $local 'qa-archive/fixture.zip'
             New-Item -ItemType Directory -Path "$fixture/data/assets" -Force | Out-Null
-            Copy-Item -LiteralPath "$root/LICENSE","$root/NOTICE.md","$root/WINDOWS_DEPENDENCIES.md" -Destination $fixture
+            Copy-Item -LiteralPath "$root/LICENSE","$root/NOTICE.md","$root/UPSTREAM.md","$root/WINDOWS_DEPENDENCIES.md" -Destination $fixture
             'Offline test fixture only' | Set-Content "$fixture/data/assets/测试 文件.txt" -Encoding utf8
             & ./tool/windows_archive.ps1 -Bundle $fixture -Zip $testZip
             $archive = [IO.Compression.ZipFile]::OpenRead($testZip)
             try {
-                foreach ($name in 'LICENSE', 'NOTICE.md', 'WINDOWS_DEPENDENCIES.md', 'data/assets/测试 文件.txt') {
+                foreach ($name in 'LICENSE', 'NOTICE.md', 'UPSTREAM.md', 'WINDOWS_DEPENDENCIES.md', 'data/assets/测试 文件.txt') {
                     if (!$archive.GetEntry("PiliDesk-Win/$name")) { throw "Missing archive fixture $name" }
                 }
             } finally { $archive.Dispose() }

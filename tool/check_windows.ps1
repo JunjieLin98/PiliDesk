@@ -16,7 +16,7 @@ function Assert-PiliFile {
         }
     }
 }
-Assert-PiliFile 'windows/CMakeLists.txt' @('set(BINARY_NAME "PiliDesk")', '/LICENSE', '/NOTICE.md', '/WINDOWS_DEPENDENCIES.md')
+Assert-PiliFile 'windows/CMakeLists.txt' @('set(BINARY_NAME "PiliDesk")', '/LICENSE', '/NOTICE.md', '/UPSTREAM.md', '/WINDOWS_DEPENDENCIES.md')
 Assert-PiliFile 'windows/runner/Runner.rc' @('"OriginalFilename", "PiliDesk.exe"', '"ProductName", "PiliDesk"', '"pilidesk.ico"')
 Assert-PiliFile 'windows/runner/CMakeLists.txt' @('assets/images/logo/ico')
 Assert-PiliFile 'lib/common/assets.dart' @('ico/pilidesk.ico', 'ico/pilidesk.png')
@@ -82,7 +82,7 @@ if (!$Bundle) { return }
 
 $directory = (Resolve-Path -LiteralPath $Bundle).Path
 foreach ($item in 'PiliDesk.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat',
-    'data/flutter_assets/NOTICES.Z', 'LICENSE', 'NOTICE.md', 'WINDOWS_DEPENDENCIES.md', 'libmpv-2.dll',
+    'data/flutter_assets/NOTICES.Z', 'LICENSE', 'NOTICE.md', 'UPSTREAM.md', 'WINDOWS_DEPENDENCIES.md', 'libmpv-2.dll',
     'libEGL.dll', 'libGLESv2.dll', 'd3dcompiler_47.dll',
     'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'WINDOWS_RUNTIME.json') {
     $file = Get-Item -LiteralPath (Join-Path $directory $item)
@@ -101,7 +101,7 @@ foreach ($name in $requiredRuntime) {
         throw "Runtime manifest mismatch: $name"
     }
 }
-foreach ($file in 'LICENSE', 'NOTICE.md', 'WINDOWS_DEPENDENCIES.md') {
+foreach ($file in 'LICENSE', 'NOTICE.md', 'UPSTREAM.md', 'WINDOWS_DEPENDENCIES.md') {
     if ((Get-FileHash (Join-Path $directory $file)).Hash -ne (Get-FileHash (Join-Path $root $file)).Hash) {
         throw "License or notice mismatch: $file"
     }
