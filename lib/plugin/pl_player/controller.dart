@@ -1034,9 +1034,24 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   final Set<ValueChanged<Duration>> _positionListeners = {};
   final Set<ValueChanged<PlayerStatus>> _statusListeners = {};
 
+  void _notifyListeners<T>(
+    Set<ValueChanged<T>> listeners,
+    T value, {
+    PlaybackSource? source,
+  }) {
+    for (final listener in List.of(listeners)) {
+      if (_isDisposed ||
+          (source != null && (!source.active || !source.ready))) {
+        return;
+      }
+      if (listeners.contains(listener)) listener(value);
+    }
+  }
+
   Timer? _wakeLockTimer;
 
   void _startWakeLockTimer() {
+    if (_isDisposed) return;
     _wakeLockTimer?.cancel();
     _wakeLockTimer = Timer(
       const Duration(milliseconds: 500),
@@ -1050,6 +1065,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void _stopWakeLock() {
+    _wakeLockTimer = null;
+    if (_isDisposed) return;
     WakelockPlus.disable();
     _updatePlaybackState(debugLabel: 'onVideoPaused');
   }
@@ -1095,11 +1112,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           _updateIOSPip();
         }
 
-        for (final element in _statusListeners) {
-          element(playing ? .playing : .paused);
-        }
-
-        if (!source.active) return;
+        _notifyListeners(
+          _statusListeners,
+          playing ? PlayerStatus.playing : PlayerStatus.paused,
+          source: source,
+        );
+        if (_isDisposed || !source.active || !source.ready) return;
         final seconds = player.state.position.inSeconds;
         if (seconds != 0) {
           makeHeartBeat(seconds, type: .status);
@@ -1113,10 +1131,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           playerStatus = .completed;
           _startWakeLockTimer();
 
-          for (final element in _statusListeners) {
-            element(.completed);
-          }
-
+          _notifyListeners(
+            _statusListeners,
+            PlayerStatus.completed,
+            source: source,
+          );
+          if (_isDisposed || !source.active || !source.ready) return;
           makeHeartBeat(-1, type: .completed);
         }
       }),
@@ -1137,9 +1157,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           makeHeartBeat(posInSeconds);
         }
 
-        for (final element in _positionListeners) {
-          element(position);
-        }
+        _notifyListeners(_positionListeners, position, source: source);
       }),
       stream.duration.listen((Duration duration) {
         if (!source.active || !source.ready) return;
@@ -1265,9 +1283,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   void _publishPosition(Duration value) {
     position.value = value.inSeconds;
-    for (final listener in _positionListeners) {
-      listener(value);
-    }
+    _notifyListeners(_positionListeners, value, source: _playback.source);
   }
 
   /// 设置倍速
@@ -1400,6 +1416,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   final double maxVolume = PlatformUtils.isDesktop ? Pref.maxVolume : 1.0;
   Future<void> setVolume(double volume, {bool showIndicator = true}) async {
+    if (_isDisposed) return;
     if (this.volume.value != volume) {
       if (!Platform.isWindows || _videoPlayerController == null) {
         this.volume.value = volume;
@@ -1419,12 +1436,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         if (kDebugMode) debugPrint(err.toString());
       }
     }
+    if (_isDisposed) return;
     if (showIndicator) {
       volumeIndicator.value = true;
     }
     volumeInterceptEventStream = true;
     volumeTimer?.cancel();
     volumeTimer = Timer(const Duration(milliseconds: 200), () {
+      volumeTimer = null;
+      if (_isDisposed) return;
       volumeIndicator.value = false;
       volumeInterceptEventStream = false;
       if (PlatformUtils.isDesktop) {
@@ -1834,6 +1854,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
     // Only the final owner release retires this singleton.
     _isDisposed = true;
+    volumeTimer?.cancel();
+    volumeTimer = null;
+    volumeIndicator.value = false;
+    volumeInterceptEventStream = false;
     _playerCount = 0;
     if (removeSafeArea) {
       showSystemBar();

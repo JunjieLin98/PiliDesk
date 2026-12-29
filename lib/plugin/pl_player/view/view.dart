@@ -2119,6 +2119,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
             filePath: file,
             fileName: name,
             needToast: true,
+            ownedTemporary: true,
           );
         } else {
           SmartDialog.showToast('转码出现错误或已取消');

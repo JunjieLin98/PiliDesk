@@ -88,19 +88,26 @@ Widget buildSeekPreviewWidget(
         final int imgXLen = data.imgXLen;
         final int imgYLen = data.imgYLen;
         final int totalPerImage = data.totalPerImage;
+        if (imgXLen <= 0 ||
+            imgYLen <= 0 ||
+            totalPerImage <= 0 ||
+            data.image.isEmpty) {
+          return const SizedBox.shrink();
+        }
         double imgXSize = data.imgXSize;
         double imgYSize = data.imgYSize;
 
         return Obx(
           () {
-            final index = plPlayerController.previewIndex.value!;
+            final index = plPlayerController.previewIndex.value;
+            if (index == null || index < 0) return const SizedBox.shrink();
             int pageIndex = (index ~/ totalPerImage).clamp(
               0,
               data.image.length - 1,
             );
             int align = index % totalPerImage;
             int x = align % imgXLen;
-            int y = align ~/ imgYLen;
+            int y = align ~/ imgXLen;
             final url = data.image[pageIndex];
 
             final dx = plPlayerController.hoverDx;
@@ -119,6 +126,8 @@ Widget buildSeekPreviewWidget(
                 y: y,
                 imgXSize: imgXSize,
                 imgYSize: imgYSize,
+                imgXLen: imgXLen,
+                imgYLen: imgYLen,
                 height: height,
                 imageCache: plPlayerController.previewCache,
                 onSetSize: (xSize, ySize) => data
@@ -130,11 +139,13 @@ Widget buildSeekPreviewWidget(
             );
 
             if (hovering) {
-              final width = height * imgXSize / imgYSize;
+              final ratio = imgXSize / imgYSize;
+              final width =
+                  height * (ratio.isFinite && ratio > 0 ? ratio : 16 / 9);
               final left = clampDouble(
                 dx - width / 2 + _kBarMargin,
                 _kBarMargin,
-                maxWidth - width - _kBarMargin,
+                math.max(_kBarMargin, maxWidth - width - _kBarMargin),
               );
 
               return Positioned(
@@ -167,6 +178,9 @@ class VideoShotImage extends StatefulWidget {
     required this.onSetSize,
     required this.isMounted,
     this.position,
+    this.imgXLen = 10,
+    this.imgYLen = 10,
+    this.imageLoader,
   });
 
   final Map<String, ui.Image?> imageCache;
@@ -179,6 +193,8 @@ class VideoShotImage extends StatefulWidget {
   final Function(double imgXSize, double imgYSize) onSetSize;
   final ValueGetter<bool> isMounted;
   final String? position;
+  final int imgXLen, imgYLen;
+  final Future<ui.Image?> Function(String url)? imageLoader;
 
   @override
   State<VideoShotImage> createState() => _VideoShotImageState();
@@ -202,101 +218,171 @@ Future<ui.Image?> _loadImg(String path) async {
   final codec = await ui.instantiateImageCodecFromBuffer(
     await ImmutableBuffer.fromFilePath(path),
   );
-  final frame = await codec.getNextFrame();
-  codec.dispose();
-  return frame.image;
+  // instantiateImageCodecFromBuffer owns and releases the ImmutableBuffer.
+  try {
+    final frame = await codec.getNextFrame();
+    return frame.image;
+  } finally {
+    codec.dispose();
+  }
 }
 
 class _VideoShotImageState extends State<VideoShotImage> {
+  static final _requestTokens = Expando<Map<String, Object>>();
   late Size _size;
   late Rect _srcRect;
   late Rect _dstRect;
   late RRect _rrect;
   ui.Image? _image;
+  bool _validGeometry = false;
+  ({Map<String, ui.Image?> cache, String url, Object token})? _pending;
 
   @override
   void initState() {
     super.initState();
-    _initSize();
-    _loadImg();
+    _loadImage();
   }
 
-  void _initSizeIfNeeded() {
-    if (_size.width.isNaN) {
-      _initSize();
+  static bool _positive(double value) => value.isFinite && value > 0;
+
+  void _updateGeometry() {
+    _validGeometry = false;
+    final image = _image;
+    if (image == null ||
+        !_positive(widget.height) ||
+        widget.imgXLen <= 0 ||
+        widget.imgYLen <= 0 ||
+        widget.x < 0 ||
+        widget.y < 0 ||
+        widget.x >= widget.imgXLen ||
+        widget.y >= widget.imgYLen) {
+      return;
     }
-  }
-
-  void _initSize() {
-    if (widget.imgXSize == 0) {
-      if (_image != null) {
-        final imgXSize = _image!.width / 10;
-        final imgYSize = _image!.height / 10;
-        final height = widget.height;
-        final width = height * imgXSize / imgYSize;
-        _setRect(width, height);
-        _setSrcRect(imgXSize, imgYSize);
-        widget.onSetSize(imgXSize, imgYSize);
-      } else {
-        _setRect(double.nan, double.nan);
-        _setSrcRect(widget.imgXSize, widget.imgYSize);
-      }
-    } else {
-      final height = widget.height;
-      final width = height * widget.imgXSize / widget.imgYSize;
-      _setRect(width, height);
-      _setSrcRect(widget.imgXSize, widget.imgYSize);
+    var tileWidth = widget.imgXSize;
+    var tileHeight = widget.imgYSize;
+    final inferred = tileWidth == 0 && tileHeight == 0;
+    if (inferred) {
+      tileWidth = image.width / widget.imgXLen;
+      tileHeight = image.height / widget.imgYLen;
     }
-  }
-
-  void _setRect(double width, double height) {
-    _size = Size(width, height);
-    _dstRect = Rect.fromLTRB(0, 0, width, height);
+    if (!_positive(tileWidth) || !_positive(tileHeight)) return;
+    final displayWidth = widget.height * tileWidth / tileHeight;
+    if (!_positive(displayWidth)) return;
+    final left = widget.x * tileWidth;
+    final top = widget.y * tileHeight;
+    final right = left + tileWidth;
+    final bottom = top + tileHeight;
+    if (right > image.width + 1e-6 ||
+        bottom > image.height + 1e-6 ||
+        left >= image.width ||
+        top >= image.height) {
+      return;
+    }
+    _size = Size(displayWidth, widget.height);
+    _dstRect = Offset.zero & _size;
     _rrect = RRect.fromRectAndRadius(_dstRect, const Radius.circular(10));
-  }
-
-  void _setSrcRect(double imgXSize, double imgYSize) {
-    _srcRect = Rect.fromLTWH(
-      widget.x * imgXSize,
-      widget.y * imgYSize,
-      imgXSize,
-      imgYSize,
+    _srcRect = Rect.fromLTRB(
+      left,
+      top,
+      math.min(right, image.width.toDouble()),
+      math.min(bottom, image.height.toDouble()),
     );
+    _validGeometry = true;
+    if (inferred) widget.onSetSize(tileWidth, tileHeight);
   }
 
-  void _loadImg() {
-    final url = widget.url;
-    _image = widget.imageCache[url];
-    if (_image != null) {
-      _initSizeIfNeeded();
-    } else if (!widget.imageCache.containsKey(url)) {
-      widget.imageCache[url] = null;
-      _getImg(url).then((image) {
-        if (image != null) {
-          if (widget.isMounted()) {
-            widget.imageCache[url] = image;
-          }
-          if (mounted) {
-            _image = image;
-            _initSizeIfNeeded();
-            setState(() {});
-          }
-        } else {
-          widget.imageCache.remove(url);
+  void _invalidatePending() {
+    if (_pending case final request?) {
+      final tokens = _requestTokens[request.cache];
+      if (identical(tokens?[request.url], request.token)) {
+        tokens!.remove(request.url);
+        if (request.cache[request.url] == null) {
+          request.cache.remove(request.url);
         }
-      });
+      }
+      _pending = null;
     }
+  }
+
+  void _loadImage() {
+    _invalidatePending();
+    final cache = widget.imageCache;
+    final url = widget.url;
+    _image = cache[url];
+    _updateGeometry();
+    if (_image != null) return;
+    final token = Object();
+    final tokens = _requestTokens[cache] ??= {};
+    tokens[url] = token;
+    cache[url] = null;
+    _pending = (cache: cache, url: url, token: token);
+    final ownerMounted = widget.isMounted;
+    final loader = widget.imageLoader ?? _getImg;
+    unawaited(_fetchImage(cache, url, token, ownerMounted, loader));
+  }
+
+  Future<void> _fetchImage(
+    Map<String, ui.Image?> cache,
+    String url,
+    Object token,
+    ValueGetter<bool> ownerMounted,
+    Future<ui.Image?> Function(String) loader,
+  ) async {
+    ui.Image? image;
+    try {
+      image = await loader(url);
+    } catch (_) {}
+    final tokens = _requestTokens[cache];
+    final current = identical(tokens?[url], token);
+    if (!current ||
+        !cache.containsKey(url) ||
+        !mounted ||
+        !ownerMounted() ||
+        !identical(widget.imageCache, cache) ||
+        widget.url != url) {
+      image?.dispose();
+      if (current) {
+        tokens!.remove(url);
+        if (cache[url] == null) cache.remove(url);
+      }
+      return;
+    }
+    tokens!.remove(url);
+    _pending = null;
+    if (image == null) {
+      cache.remove(url);
+      return;
+    }
+    // The controller cache owns the returned image. Widgets borrow only.
+    cache[url] = image;
+    setState(() {
+      _image = image;
+      _updateGeometry();
+    });
   }
 
   @override
   void didUpdateWidget(VideoShotImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
-      _loadImg();
+    if (oldWidget.url != widget.url ||
+        !identical(oldWidget.imageCache, widget.imageCache) ||
+        (_image != null && !identical(widget.imageCache[widget.url], _image)) ||
+        (_pending != null && !widget.imageCache.containsKey(widget.url)) ||
+        (_image == null &&
+            _pending == null &&
+            widget.imageCache[widget.url] != null)) {
+      _loadImage();
+    } else {
+      _updateGeometry();
     }
-    if (oldWidget.x != widget.x || oldWidget.y != widget.y) {
-      _setSrcRect(widget.imgXSize, widget.imgYSize);
-    }
+  }
+
+  @override
+  void dispose() {
+    _invalidatePending();
+    // Never dispose a borrowed cached image here.
+    _image = null;
+    super.dispose();
   }
 
   late final _imgPaint = Paint()..filterQuality = FilterQuality.medium;
@@ -307,7 +393,7 @@ class _VideoShotImageState extends State<VideoShotImage> {
 
   @override
   Widget build(BuildContext context) {
-    if (_image != null) {
+    if (_image != null && _validGeometry) {
       return CroppedImage(
         size: _size,
         image: _image!,

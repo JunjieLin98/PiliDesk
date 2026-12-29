@@ -1,5 +1,5 @@
 import 'dart:async' show FutureOr;
-import 'dart:io' show File, Platform;
+import 'dart:io' show Directory, File, FileSystemEntity, Platform;
 import 'dart:math' as math;
 import 'dart:typed_data' show Uint8List;
 
@@ -10,6 +10,7 @@ import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/extension/file_ext.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/global_data.dart';
+import 'package:PiliPlus/utils/image_export.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/permission_handler.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
@@ -100,7 +101,9 @@ abstract final class ImageUtils {
       }
       if (!silentDownImg) SmartDialog.showLoading(msg: '正在下载');
 
-      String videoName = "video_${Utils.getFileName(liveUrl)}";
+      String videoName = ImageExport.safeName(
+        "video_${Utils.getFileName(liveUrl)}",
+      );
       String videoPath = '$tmpDirPath/$videoName';
 
       final res = await Request().downloadFile(liveUrl.http2https, videoPath);
@@ -130,6 +133,7 @@ abstract final class ImageUtils {
           filePath: videoPath,
           fileName: videoName,
           needToast: true,
+          ownedTemporary: true,
         );
       }
       return true;
@@ -149,7 +153,7 @@ abstract final class ImageUtils {
       SmartDialog.showLoading(msg: '正在下载原图');
     }
     final futures = imgList.map((url) async {
-      final name = Utils.getFileName(url);
+      final name = ImageExport.safeName(Utils.getFileName(url));
       final file = await CacheManager.manager.getSingleFile(url.http2https);
       return (file, name);
     });
@@ -159,7 +163,6 @@ abstract final class ImageUtils {
         result = await Future.wait(
           futures,
           eagerError: true,
-          cleanUp: (successValue) => successValue.$1.tryDel(),
         );
       } catch (e) {
         SmartDialog.showToast('保存失败');
@@ -184,10 +187,7 @@ abstract final class ImageUtils {
           SmartDialog.showToast('取消保存');
           return false;
         }
-        await Future.wait([
-          for (final (src, name) in result)
-            src.moveOrCopy(path.join(dst, name)),
-        ]);
+        await ImageExport.copyBatch(result, Directory(dst));
       }
       SmartDialog.showToast(' 已保存 ');
       return true;
@@ -240,7 +240,7 @@ abstract final class ImageUtils {
     bool showLoading = true,
   }) async {
     SaveResult? res;
-    fileName += '.$ext';
+    fileName = ImageExport.safeName('$fileName.$ext');
     if (PlatformUtils.isMobile) {
       if (showLoading) SmartDialog.showLoading(msg: '正在保存');
       res = await SaverGallery.saveImage(
@@ -259,13 +259,12 @@ abstract final class ImageUtils {
       SmartDialog.dismiss();
       final savePath = await FilePicker.saveFile(
         fileName: fileName,
-        bytes: Uint8List(0),
+        bytes: bytes,
       );
       if (savePath == null) {
         SmartDialog.showToast("取消保存");
         return null;
       }
-      await File(savePath.toFilePath()).writeAsBytes(bytes);
       SmartDialog.showToast(' 已保存 ');
       res = SaveResult(true, null);
     }
@@ -276,12 +275,14 @@ abstract final class ImageUtils {
     required String filePath,
     required String fileName,
     bool needToast = false,
+    bool ownedTemporary = false,
   }) async {
     final file = File(filePath);
     if (!file.existsSync()) {
       SmartDialog.showToast("文件不存在");
       return;
     }
+    fileName = ImageExport.safeName(fileName);
     SaveResult? res;
     if (PlatformUtils.isMobile) {
       res = await SaverGallery.saveFile(
@@ -291,15 +292,42 @@ abstract final class ImageUtils {
         skipIfExists: false,
       );
     } else {
-      final savePath = await FilePicker.saveFile(
-        fileName: fileName,
-        bytes: Uint8List(0),
-      );
-      if (savePath == null) {
-        SmartDialog.showToast("取消保存");
-        return;
+      // The picker writes its payload to the selected path. Stage a copy
+      // before opening it, so even selecting the input file cannot truncate
+      // the only original. Generated files may be large; do not load them
+      // entirely into memory on platforms with streamed saves.
+      final staging = await Directory.systemTemp.createTemp('pili-export-');
+      final snapshot = File(path.join(staging.path, 'source'));
+      try {
+        await file.copy(snapshot.path);
+        final savePath = FilePicker.supportsSaveFileFromStream
+            ? await FilePicker.saveFileFromStream(
+                fileName: fileName,
+                data: snapshot.openRead().map(
+                  (chunk) =>
+                      chunk is Uint8List ? chunk : Uint8List.fromList(chunk),
+                ),
+              )
+            : await FilePicker.saveFile(
+                fileName: fileName,
+                bytes: Uint8List(0),
+              );
+        if (savePath == null) {
+          SmartDialog.showToast('取消保存');
+          return;
+        }
+        final target = savePath.toFilePath();
+        if (!FilePicker.supportsSaveFileFromStream) {
+          await snapshot.copy(target);
+        }
+        if (ownedTemporary &&
+            !await FileSystemEntity.identical(file.path, target)) {
+          await file.tryDel();
+        }
+      } finally {
+        await snapshot.tryDel();
+        await staging.tryDel();
       }
-      await file.moveOrCopy(savePath.toFilePath());
       res = SaveResult(true, null);
     }
     if (needToast) {
