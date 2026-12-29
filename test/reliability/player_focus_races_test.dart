@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:PiliPlus/pages/common/common_intro_controller.dart';
 import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +40,40 @@ class KeyPlayer extends Fake implements PlPlayerController {
   @override
   Future<void> setLongPressStatus(bool val) async {
     longPressStatus.value = val;
+  }
+}
+
+class PipKeyPlayer extends KeyPlayer {
+  PipKeyPlayer({
+    required this.hasNative,
+    required bool fullscreen,
+    required bool isDesktopPip,
+  }) : _fullscreen = fullscreen.obs,
+       _pip = isDesktopPip;
+  final bool hasNative;
+  final RxBool _fullscreen;
+  bool _pip;
+  final _lock = true.obs;
+  final _controls = true.obs;
+  @override
+  Player? get videoPlayerController =>
+      hasNative ? super.videoPlayerController : null;
+  @override
+  RxBool get isFullScreen => _fullscreen;
+  @override
+  bool get isDesktopPip => _pip;
+  @override
+  set isDesktopPip(bool value) => _pip = value;
+  @override
+  RxBool get controlsLock => _lock;
+  @override
+  RxBool get showControls => _controls;
+  int pipToggles = 0;
+  @override
+  void toggleDesktopPip() {
+    pipToggles++;
+    isDesktopPip = !isDesktopPip;
+    isFullScreen.value = isDesktopPip;
   }
 }
 
@@ -209,4 +244,28 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+  for (final (label, hasNative, fullscreen, pip, expected) in [
+    ('normal window enters PiP', true, false, false, 1),
+    ('active PiP exits even though fullscreen', true, true, true, 1),
+    ('active PiP exits even without a player', false, true, true, 1),
+    ('ordinary fullscreen cannot enter PiP', true, true, false, 0),
+    ('no player cannot enter PiP', false, false, false, 0),
+  ]) {
+    testWidgets('P key $label', (tester) async {
+      final player = PipKeyPlayer(
+        hasNative: hasNative,
+        fullscreen: fullscreen,
+        isDesktopPip: pip,
+      );
+      await tester.pumpWidget(app(player, KeyIntro()));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+      await tester.pump();
+      expect(player.pipToggles, expected);
+      expect(player.isDesktopPip, expected == 1 ? !pip : pip);
+      expect(player.controlsLock.value, expected == 0);
+      expect(player.showControls.value, expected == 0);
+      await tester.pumpWidget(const SizedBox());
+    }, skip: !PlatformUtils.isDesktop);
+  }
 }

@@ -335,7 +335,9 @@ class _PlayerFocusState extends State<PlayerFocus> with WidgetsBindingObserver {
           return true;
 
         case LogicalKeyboardKey.keyP:
-          if (PlatformUtils.isDesktop && hasPlayer && !isFullScreen) {
+          if (PlatformUtils.isDesktop &&
+              (plPlayerController.isDesktopPip ||
+                  (hasPlayer && !isFullScreen))) {
             plPlayerController
               ..toggleDesktopPip()
               ..controlsLock.value = false
