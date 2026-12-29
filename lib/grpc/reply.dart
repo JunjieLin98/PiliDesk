@@ -104,41 +104,42 @@ abstract final class ReplyGrpc {
         (enableFilter && replyRegExp.hasMatch(reply.content.message));
   }
 
+  static const _maxMainListFetches = 5;
+
   static Future<LoadingState<MainListReply>> mainList({
     required int type,
     required int oid,
     Int64? rpid,
     required Mode mode,
     required String? offset,
-    // Int64? cursorNext,
   }) async {
-    final res = await GrpcReq.request(
-      GrpcUrl.mainList,
-      MainListReq(
-        oid: Int64(oid),
-        type: Int64(type),
-        rpid: rpid,
-        // cursor: CursorReq(
-        //   mode: mode,
-        //   next: cursorNext,
-        // ),
-        mode: mode,
-        pagination: offset == null ? null : FeedPagination(offset: offset),
-      ),
-      MainListReply.fromBuffer,
-    );
-    if (res case Success(:final response)) {
-      // keyword filter
-      if (response.hasUpTop()) {
-        final topReply = response.upTop;
-        if (needRemoveGrpc(topReply)) {
-          response.clearUpTop();
-        } else {
-          topReply.replies.removeWhere(needRemoveGrpc);
+    var currentOffset = offset;
+    final seen = <String>{?offset};
+    // Filtering may make a page empty, but server cursor cycles and long
+    // filtered runs must not recursively issue unlimited network requests.
+    for (var attempt = 0; attempt < _maxMainListFetches; attempt++) {
+      final res = await GrpcReq.request(
+        GrpcUrl.mainList,
+        MainListReq(
+          oid: Int64(oid),
+          type: Int64(type),
+          rpid: rpid,
+          mode: mode,
+          pagination: currentOffset == null
+              ? null
+              : FeedPagination(offset: currentOffset),
+        ),
+        MainListReply.fromBuffer,
+      );
+      if (res case Success(:final response)) {
+        if (response.hasUpTop()) {
+          final topReply = response.upTop;
+          if (needRemoveGrpc(topReply)) {
+            response.clearUpTop();
+          } else {
+            topReply.replies.removeWhere(needRemoveGrpc);
+          }
         }
-      }
-
-      if (response.replies.isNotEmpty) {
         response.replies.removeWhere((item) {
           final hasMatch = needRemoveGrpc(item);
           if (!hasMatch && item.replies.isNotEmpty) {
@@ -146,22 +147,20 @@ abstract final class ReplyGrpc {
           }
           return hasMatch;
         });
-      }
-
-      if (response.replies.isEmpty && !response.hasUpTop()) {
-        final offset = response.paginationReply.nextOffset;
-        if (offset.isNotEmpty && !response.cursor.isEnd) {
-          return mainList(
-            type: type,
-            oid: oid,
-            rpid: rpid,
-            mode: mode,
-            offset: offset,
-          );
+        if (response.replies.isNotEmpty || response.hasUpTop()) {
+          return res;
         }
+        final next = response.paginationReply.nextOffset;
+        if (next.isEmpty || response.cursor.isEnd) return res;
+        if (!seen.add(next)) {
+          return const Error('评论分页重复，请刷新后重试');
+        }
+        currentOffset = next;
+      } else {
+        return res;
       }
     }
-    return res;
+    return const Error('连续评论页被过滤或为空，请调整过滤设置后重试');
   }
 
   static Future<LoadingState<DetailListReply>> detailList({
