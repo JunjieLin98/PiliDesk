@@ -19,8 +19,9 @@ mixin _LiveDMMixin
     super.onInit();
   }
 
-  Future<void> prefetchDM() async {
+  Future<void> prefetchDM({required bool Function() current}) async {
     final res = await LiveHttp.liveRoomDmPrefetch(roomId: roomId);
+    if (isClosed || !current()) return;
     if (res case Success(:final response)) {
       if (response != null && response.isNotEmpty) {
         messages.addAll(

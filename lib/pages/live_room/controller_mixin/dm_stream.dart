@@ -7,6 +7,8 @@ mixin _LiveDMStreamMixin
         _LiveSCMixin,
         _LiveDMMixin,
         _LiveBlockMixin {
+  final _dmEpoch = LiveDmRequestEpoch();
+  int? _dmRoomId;
   LiveMessageStream? _msgStream;
   LiveMessageStream? get msgStream => _msgStream;
 
@@ -27,37 +29,75 @@ mixin _LiveDMStreamMixin
   });
 
   void startLiveMsgStream() {
+    if (isClosed) return;
+    final targetRoom = roomId;
+    if (_dmRoomId != targetRoom) {
+      stopLiveMsgStream();
+      _dmRoomId = targetRoom;
+    }
+    if (_msgStream != null) return;
+    final generation = _dmEpoch.begin();
+    if (generation == null) return;
+    bool active() =>
+        !isClosed &&
+        roomId == targetRoom &&
+        _dmRoomId == targetRoom &&
+        _dmEpoch.generation == generation;
     if (messages.isEmpty) {
-      prefetchDM();
-      if (showSuperChat) getSuperChatMsg();
+      prefetchDM(current: active);
+      if (showSuperChat) getSuperChatMsg(current: active);
     }
-    if (_msgStream != null) {
-      return;
-    }
-    if (dmInfo != null) {
-      initDm(dmInfo!);
-      return;
-    }
-    LiveHttp.liveRoomGetDanmakuToken(roomId: roomId).then((res) {
-      if (res case Success(:final response)) {
-        initDm(dmInfo = response);
-      }
-    });
+    _requestDmToken(targetRoom, generation, active);
   }
 
+  Future<void> _requestDmToken(
+    int targetRoom,
+    int generation,
+    bool Function() active,
+  ) async {
+    try {
+      final res = await fetchLiveDmToken(targetRoom);
+      if (!active() || !_dmEpoch.isCurrent(generation)) return;
+      if (res case Success(:final response)) {
+        if (response.token.isEmpty || response.hostList.isEmpty) return;
+        dmInfo = response;
+        await initDm(response);
+      }
+    } catch (e) {
+      if (active() && kDebugMode) {
+        debugPrint('live token failed: ${e.runtimeType}');
+      }
+    } finally {
+      _dmEpoch.finish(generation);
+    }
+  }
+
+  Future<LoadingState<LiveDmInfoData>> fetchLiveDmToken(int targetRoomId) =>
+      LiveHttp.liveRoomGetDanmakuToken(roomId: targetRoomId);
+
   Future<void> initDm(LiveDmInfoData info) async {
-    if (info.hostList.isEmpty) return;
-    _msgStream =
-        LiveMessageStream(
-            streamToken: info.token,
-            roomId: roomId,
-            uid: Accounts.heartbeat.mid,
-            servers: info.hostList
-                .map((host) => 'wss://${host.host}:${host.wssPort}/sub')
-                .toList(),
-          )
-          ..addEventListener(_danmakuListener)
-          ..init();
+    final targetRoom = roomId;
+    if (isClosed ||
+        info.hostList.isEmpty ||
+        _dmRoomId != targetRoom ||
+        _msgStream != null) {
+      return;
+    }
+    final stream = LiveMessageStream(
+      streamToken: info.token,
+      roomId: targetRoom,
+      uid: Accounts.heartbeat.mid,
+      servers: info.hostList
+          .map((host) => 'wss://${host.host}:${host.wssPort}/sub')
+          .toList(),
+    );
+    _msgStream = stream;
+    stream.addEventListener((message) {
+      if (!isClosed && roomId == targetRoom && identical(_msgStream, stream)) {
+        _danmakuListener(message);
+      }
+    });
+    await stream.init();
   }
 
   void addDm(dynamic msg, [DanmakuContentItem<DanmakuExtra>? item]) {
@@ -210,7 +250,11 @@ mixin _LiveDMStreamMixin
   }
 
   void stopLiveMsgStream() {
-    _msgStream?.close();
+    _dmEpoch.invalidate();
+    _dmRoomId = null;
+    dmInfo = null;
+    final stream = _msgStream;
     _msgStream = null;
+    stream?.close();
   }
 }

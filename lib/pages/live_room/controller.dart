@@ -25,6 +25,7 @@ import 'package:PiliPlus/models_new/live/live_trace/data.dart';
 import 'package:PiliPlus/pages/common/publish/publish_route.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/fans_medal/controller.dart';
+import 'package:PiliPlus/pages/live_room/controller_mixin/dm_request_epoch.dart';
 import 'package:PiliPlus/pages/live_room/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/playback_session.dart';
@@ -99,8 +100,11 @@ class LiveRoomController extends GetxController
   late PlaybackSession _session;
   bool get ownsPlayback => !isClosed && _session.active;
   void activatePlayback() {
-    if (!isClosed) _session = plPlayerController.claimPlayback(onRelease: _stopSizeSub);
+    if (!isClosed) {
+      _session = plPlayerController.claimPlayback(onRelease: _stopSizeSub);
+    }
   }
+
   void leavePlayback() => _session.release();
 
   void startService({bool startTrace = true, bool startDM = true}) {
@@ -151,7 +155,9 @@ class LiveRoomController extends GetxController
     if (currentQn.value == null) {
       final wifi = await ConnectivityUtils.isWiFi;
       if (!session.selected(selection)) return;
-      currentQn.value = .fromCode(wifi ? Pref.liveQuality : Pref.liveQualityCellular);
+      currentQn.value = .fromCode(
+        wifi ? Pref.liveQuality : Pref.liveQualityCellular,
+      );
     }
     final res = await LiveHttp.liveRoomInfo(
       roomId: roomId,
