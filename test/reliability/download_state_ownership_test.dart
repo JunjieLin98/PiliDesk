@@ -167,6 +167,7 @@ void main() {
       gate.open();
     }
     await service.cancelDownload(isDelete: true, downloadNext: false);
+    await service.shutdown();
     for (final stream in media.streams.values) {
       await stream.dispose();
     }

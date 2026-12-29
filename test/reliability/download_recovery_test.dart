@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:PiliPlus/http/init.dart';
+import 'package:PiliPlus/models/common/account_type.dart';
+import 'package:PiliPlus/utils/accounts.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/episode.dart' as pgc;
@@ -35,6 +38,7 @@ ResponseBody _json(Object data) => ResponseBody.fromString(
 
 class _Adapter implements HttpClientAdapter {
   final preparations = <int>[];
+  final preparationAccounts = <Account?>[];
   final transfers = <RequestOptions>[];
   final delayed = Completer<void>();
   Future<void> Function()? beforeMedia;
@@ -101,6 +105,7 @@ class _Adapter implements HttpClientAdapter {
     if (!req.queryParameters.containsKey('qn')) return playInfo!(req);
     final cid = int.parse('${req.queryParameters['cid']}');
     preparations.add(cid);
+    preparationAccounts.add(req.extra['account'] as Account?);
     final first = preparations.length == 1;
     if (first && blockFirst) await delayed.future;
     final code = first && blockFirst ? 64 : 80;
@@ -185,6 +190,7 @@ void main() {
   tearDown(() async {
     adapter.release();
     await service.cancelDownload(isDelete: true, downloadNext: false);
+    await service.shutdown();
     unawaited(adapter.pausedStream.close());
     if (root.existsSync()) await root.delete(recursive: true);
   });
@@ -227,6 +233,235 @@ void main() {
     }
     return item;
   }
+
+  LoginAccount accountFixture(int mid) => LoginAccount(
+    cookieJar: BiliCookieJar.fromJson({
+      'DedeUserID': '$mid',
+      'SESSDATA': 'synthetic-session-$mid',
+      'bili_jct': 'synthetic-csrf-$mid',
+    }),
+    buvid: 'fixture',
+  );
+
+  for (final replacementMid in [222, 111]) {
+    test(
+      'account scope retires pending preparation on replacement $replacementMid',
+      () async {
+        final saved = Accounts.video;
+        final a = await add(10);
+        Accounts.accountMode[AccountType.video.index] = accountFixture(111);
+        adapter.blockFirst = true;
+        final preparing = service.queueDownload(a);
+        try {
+          await _until(() => adapter.preparations.isNotEmpty);
+          Accounts.accountMode[AccountType.video.index] = accountFixture(
+            replacementMid,
+          );
+          adapter.release();
+          await preparing;
+          await _until(() => a.isCompleted || a.status == DownloadStatus.pause);
+          expect(a.status, DownloadStatus.pause);
+          expect(a.isCompleted, isFalse);
+          expect(a.typeTag, '80');
+          expect(adapter.transfers, isEmpty);
+          expect(File('${a.entryDirPath}/entry.json').existsSync(), isTrue);
+        } finally {
+          adapter.release();
+          await preparing;
+          Accounts.accountMode[AccountType.video.index] = saved;
+        }
+      },
+    );
+  }
+
+  test('account scope does not automatically start a queued item under a different video account', () async {
+    final saved = Accounts.video;
+    Accounts.accountMode[AccountType.video.index] = accountFixture(111);
+    final first = await add(10);
+    adapter.blockFirst = true;
+    final active = service.queueDownload(first);
+    try {
+      await _until(() => adapter.preparations.isNotEmpty);
+      expect(
+        await service.downloadVideo(
+          page: Part(cid: 11, page: 1, duration: 60),
+          videoDetail: VideoDetailData(
+            aid: 42,
+            bvid: 'fixture',
+            pic: '',
+            title: 'queued',
+          ),
+          videoQuality: VideoQuality.fromCode(80),
+          audioQuality: AudioQuality.k192,
+          audioOnly: true,
+        ),
+        isTrue,
+      );
+      final queued = service.waitDownloadQueue.singleWhere((e) => e.cid == 11);
+      for (final name in [PathUtils.coverName, PathUtils.danmakuName]) {
+        await File('${queued.entryDirPath}/$name').create();
+      }
+      await service.cancelDownload(isDelete: false, downloadNext: false);
+      Accounts.accountMode[AccountType.video.index] = accountFixture(222);
+      adapter.release();
+      await active;
+      service.nextDownload();
+      await _until(
+        () => queued.isCompleted || queued.status == DownloadStatus.pause,
+      );
+      expect(queued.status, DownloadStatus.pause);
+      expect(queued.isCompleted, isFalse);
+      expect(adapter.preparations, [10]);
+      expect(adapter.transfers, isEmpty);
+      expect(File('${queued.entryDirPath}/entry.json').existsSync(), isTrue);
+    } finally {
+      adapter.release();
+      await active;
+      Accounts.accountMode[AccountType.video.index] = saved;
+    }
+  });
+
+  test(
+    'account scope rejects ABA video role changes during preparation',
+    () async {
+      final saved = Accounts.video;
+      final owner = accountFixture(111);
+      final a = await add(10);
+      Accounts.accountMode[AccountType.video.index] = owner;
+      adapter.blockFirst = true;
+      final preparing = service.queueDownload(a);
+      try {
+        await _until(() => adapter.preparations.isNotEmpty);
+        Accounts.accountMode[AccountType.video.index] = accountFixture(222);
+        Accounts.accountMode[AccountType.video.index] = owner;
+        adapter.release();
+        await preparing;
+        await _until(() => a.isCompleted || a.status == DownloadStatus.pause);
+        expect(a.status, DownloadStatus.pause);
+        expect(adapter.transfers, isEmpty);
+        expect(a.typeTag, '80');
+      } finally {
+        adapter.release();
+        await preparing;
+        Accounts.accountMode[AccountType.video.index] = saved;
+      }
+    },
+  );
+
+  test('account scope prevents completed publication after account changes during CDN transfer', () async {
+    final saved = Accounts.video;
+    final a = await add(10);
+    Accounts.accountMode[AccountType.video.index] = accountFixture(111);
+    adapter.beforeMedia = () => adapter.delayed.future;
+    final preparing = service.queueDownload(a);
+    try {
+      await _until(() => adapter.transfers.isNotEmpty);
+      Accounts.accountMode[AccountType.video.index] = accountFixture(222);
+      adapter.release();
+      await preparing;
+      await _until(() => a.isCompleted || a.status == DownloadStatus.pause);
+      expect(a.status, DownloadStatus.pause);
+      expect(a.isCompleted, isFalse);
+      expect(service.downloadList, isEmpty);
+      final body = jsonDecode(
+        await File('${a.entryDirPath}/entry.json').readAsString(),
+      );
+      expect(body['is_completed'], false);
+    } finally {
+      adapter.release();
+      await preparing;
+      Accounts.accountMode[AccountType.video.index] = saved;
+    }
+  });
+
+  test('account scope immediately pauses even when old preparation has not returned', () async {
+    final saved = Accounts.video;
+    final a = await add(10);
+    Accounts.accountMode[AccountType.video.index] = accountFixture(111);
+    adapter.blockFirst = true;
+    final preparing = service.queueDownload(a);
+    try {
+      await _until(() => adapter.preparations.isNotEmpty);
+      Accounts.accountMode[AccountType.video.index] = accountFixture(222);
+      await preparing.timeout(const Duration(seconds: 2));
+      expect(adapter.delayed.isCompleted, isFalse);
+      await _until(() => a.status == DownloadStatus.pause);
+      expect(adapter.transfers, isEmpty);
+    } finally {
+      adapter.release();
+      await preparing;
+      Accounts.accountMode[AccountType.video.index] = saved;
+    }
+  });
+
+  test(
+    'account scope unrelated recommendation role change does not pause media',
+    () async {
+      final saved = Accounts.get(AccountType.recommend);
+      final savedVideo = Accounts.video;
+      final a = await add(10);
+      Accounts.accountMode[AccountType.video.index] = accountFixture(111);
+      adapter.blockFirst = true;
+      final preparing = service.queueDownload(a);
+      try {
+        await _until(() => adapter.preparations.isNotEmpty);
+        Accounts.accountMode[AccountType.recommend.index] = accountFixture(222);
+        adapter.release();
+        await preparing;
+        await _until(() => a.isCompleted || a.status == DownloadStatus.pause);
+        expect(a.status, DownloadStatus.completed);
+        expect(a.isCompleted, isTrue);
+      } finally {
+        adapter.release();
+        await preparing;
+        Accounts.accountMode[AccountType.recommend.index] = saved;
+        Accounts.accountMode[AccountType.video.index] = savedVideo;
+      }
+    },
+  );
+
+  test('account scope explicit resume binds the current identity and preserves local entry', () async {
+    final saved = Accounts.video;
+    final first = accountFixture(111), second = accountFixture(222);
+    Accounts.accountMode[AccountType.video.index] = first;
+    final a = await add(10);
+    adapter.blockFirst = true;
+    final pending = service.queueDownload(a);
+    try {
+      await _until(() => adapter.preparations.isNotEmpty);
+      Accounts.accountMode[AccountType.video.index] = second;
+      await pending.timeout(const Duration(seconds: 2));
+      await _until(() => a.status == DownloadStatus.pause);
+      adapter.release();
+      await service.queueDownload(a);
+      await _until(() => a.isCompleted);
+      expect(adapter.preparationAccounts, [same(first), same(second)]);
+      final record = await File('${a.entryDirPath}/entry.json').readAsString();
+      expect(record, isNot(contains('synthetic-session')));
+      expect(record, isNot(contains('synthetic-csrf')));
+      expect(service.downloadList.single, same(a));
+    } finally {
+      adapter.release();
+      await pending;
+      Accounts.accountMode[AccountType.video.index] = saved;
+    }
+  });
+
+  test(
+    'account scope recovered offline entry requires explicit resume',
+    () async {
+      await add(10);
+      service.initDownloadList();
+      await service.waitForInitialization;
+      final restored = service.waitDownloadQueue.single;
+      expect(restored.status, DownloadStatus.pause);
+      service.nextDownload();
+      expect(adapter.preparations, isEmpty);
+      await service.queueDownload(restored);
+      await _until(() => restored.isCompleted);
+      expect(adapter.preparations, [10]);
+    },
+  );
 
   test(
     'a manual switch does not wait for A or let its late quality replace B',
@@ -662,13 +897,40 @@ void main() {
   });
 
   test('completion waits for the previous terminal callback when a new download is enqueued', () async {
-    final a = await add(34), b = await add(35), c = await add(36);
+    final a = await add(34), c = await add(36);
+    adapter.blockFirst = true;
+    final started = service.queueDownload(a);
+    await _until(() => adapter.preparations.isNotEmpty);
+    // B is really enqueued by the public API, not injected as a recovered
+    // unowned row. Its original ownership survives normal automatic dispatch.
+    final dir = await Directory.fromUri(root.uri.resolve('42/c_35/'))
+        .create(recursive: true);
+    for (final name in [PathUtils.coverName, PathUtils.danmakuName]) {
+      await File.fromUri(dir.uri.resolve(name)).create();
+    }
+    expect(
+      await service.downloadVideo(
+        page: Part(cid: 35, page: 1, duration: 60),
+        videoDetail: VideoDetailData(
+          aid: 42,
+          bvid: 'fixture',
+          pic: '',
+          title: 'queued',
+        ),
+        videoQuality: VideoQuality.fromCode(80),
+        audioQuality: AudioQuality.k192,
+        audioOnly: false,
+      ),
+      isTrue,
+    );
+    final b = service.waitDownloadQueue.singleWhere((e) => e.cid == 35);
     var completions = 0;
     service.flagNotifier.add(() {
       completions++;
       if (completions == 1) unawaited(service.queueDownload(c));
     });
-    await service.queueDownload(a);
+    adapter.release();
+    await started;
     await _until(() => service.downloadList.length == 3);
     expect(adapter.preparations, [34, 36, 35]);
     expect(service.downloadList, [b, c, a]);
@@ -1122,6 +1384,39 @@ void main() {
 
   LocalSubtitle local(BiliDownloadEntryInfo entry) =>
       entry.subtitles!.single as LocalSubtitle;
+
+  test('account scope prevents private subtitle publication after main account replacement', () async {
+    final saved = Accounts.main;
+    final a = await add(61, done: true);
+    Accounts.accountMode[AccountType.main.index] = accountFixture(111);
+    tracks([track(12)], 'prior');
+    expect(await service.updatePlayInfo(a), isTrue);
+    final prior = local(a);
+    final before = await File(prior.path).readAsString();
+    final entry = File('${a.entryDirPath}/entry.json');
+    final priorJson = await entry.readAsString();
+    final seen = Completer<void>();
+    tracks([track(12)], 'stale');
+    adapter.subtitle = (_) async {
+      seen.complete();
+      await adapter.delayed.future;
+      return cues('stale');
+    };
+    final pending = service.updatePlayInfo(a);
+    try {
+      await seen.future.timeout(const Duration(seconds: 3));
+      Accounts.accountMode[AccountType.main.index] = accountFixture(222);
+      adapter.release();
+      expect(await pending, isFalse);
+      expect(await entry.readAsString(), priorJson);
+      expect(local(a), same(prior));
+      expect(await File(prior.path).readAsString(), before);
+    } finally {
+      adapter.release();
+      await pending;
+      Accounts.accountMode[AccountType.main.index] = saved;
+    }
+  });
 
   test('subtitle refresh preserves the last readable version through a locked metadata commit', () async {
     final a = await add(61, done: true);

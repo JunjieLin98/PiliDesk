@@ -23,8 +23,13 @@ abstract final class DownloadHttp {
     PageInfo? pageData,
     EpInfo? ep,
     CancelToken? cancelToken,
+    AccountRoleScope? accountScope,
   }) async {
-    final isLogin = Accounts.get(AccountType.video).isLogin;
+    final scope = accountScope ?? AccountRoleScope(AccountType.video);
+    if (!scope.current || cancelToken?.isCancelled == true) {
+      throw DownloadStatus.pause;
+    }
+    final isLogin = scope.account.isLogin;
     final res = await VideoHttp.videoUrl(
       avid: entry.avid,
       bvid: entry.bvid,
@@ -40,9 +45,12 @@ abstract final class DownloadHttp {
       },
       voiceBalance: true,
       cancelToken: cancelToken,
+      accountScope: scope,
     );
     // Do not mutate the shared entry after its preparation was retired.
-    if (cancelToken?.isCancelled == true) throw DownloadStatus.pause;
+    if (!scope.current || cancelToken?.isCancelled == true) {
+      throw DownloadStatus.pause;
+    }
     if (res case Success(:final response)) {
       final dash = response.dash;
 

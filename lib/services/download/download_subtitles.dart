@@ -8,6 +8,7 @@ import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/subtitle_utils.dart';
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:path/path.dart' as path;
 
 /// Sidecars are immutable. A reader sees an entire generation by following
@@ -25,8 +26,9 @@ final class DownloadSubtitles {
   static Future<DownloadSubtitles?> fetch(
     List<Subtitle> tracks,
     String directory,
-    bool Function() current,
-  ) async {
+    bool Function() current, {
+    CancelToken? cancelToken,
+  }) async {
     final ids = <int>{};
     for (final sub in tracks) {
       final id = sub.id;
@@ -47,7 +49,10 @@ final class DownloadSubtitles {
     // Avoid launching every language in parallel for every selected item.
     for (final sub in tracks) {
       if (!current()) return null;
-      final bytes = await SubtitleUtils.getSubtitle(sub.subtitleUrl!);
+      final bytes = await SubtitleUtils.getSubtitle(
+        sub.subtitleUrl!,
+        cancelToken: cancelToken,
+      );
       if (bytes == null || !current() || !_readable(bytes)) return null;
       batch.local.add(
         sub.toLocal(directory, generation: sha256.convert(bytes).toString()),

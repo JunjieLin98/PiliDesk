@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:PiliPlus/http/init.dart';
@@ -9,6 +10,22 @@ import 'package:PiliPlus/utils/login_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:hive_ce/hive.dart';
 
+/// A role's authorization identity at the moment an operation starts.
+final class AccountRoleScope {
+  AccountRoleScope(this.role)
+    : account = Accounts.get(role),
+      revision = Accounts.roleRevision(role);
+
+  final AccountType role;
+  final Account account;
+  final int revision;
+
+  bool get current =>
+      revision == Accounts.roleRevision(role) &&
+      identical(account, Accounts.get(role)) &&
+      !(account is LoginAccount && (account as LoginAccount).isRetired);
+}
+
 abstract final class Accounts {
   static late final Box<LoginAccount> account;
   // This scalar is lazy and independent of the guest account/network setup.
@@ -16,6 +33,14 @@ abstract final class Accounts {
   static int _requestRevision = 0;
   static int _anonymityToken = 0;
   static int get requestRevision => _requestRevision;
+  // Separate roles must not invalidate unrelated work, and an ABA switch
+  // must never restore the authority of an in-flight request.
+  static final _roleRevisions = List.filled(AccountType.values.length, 0);
+  static final _roleChanges = StreamController<AccountType>.broadcast(
+    sync: true,
+  );
+  static int roleRevision(AccountType role) => _roleRevisions[role.index];
+  static Stream<AccountType> get roleChanges => _roleChanges.stream;
   static final List<Account> accountMode = _AccountModes(
     List.filled(AccountType.values.length, AnonymousAccount()),
   );
@@ -312,6 +337,8 @@ class _AccountModes extends ListBase<Account> {
     if (identical(_items[index], value)) return;
     _items[index] = value;
     Accounts._requestRevision++;
+    Accounts._roleRevisions[index]++;
     if (index == AccountType.heartbeat.index) Accounts._anonymityToken++;
+    Accounts._roleChanges.add(AccountType.values[index]);
   }
 }

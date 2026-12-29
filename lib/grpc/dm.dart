@@ -3,6 +3,8 @@ import 'package:PiliPlus/grpc/grpc_req.dart';
 import 'package:PiliPlus/grpc/url.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
+import 'package:PiliPlus/utils/accounts.dart';
+import 'package:dio/dio.dart' show CancelToken;
 import 'package:fixnum/fixnum.dart';
 
 abstract final class DmGrpc {
@@ -10,6 +12,8 @@ abstract final class DmGrpc {
     required int cid,
     required int segmentIndex,
     int type = 1,
+    AccountRoleScope? accountScope,
+    CancelToken? cancelToken,
   }) {
     return GrpcReq.request(
       GrpcUrl.dmSegMobile,
@@ -20,14 +24,23 @@ abstract final class DmGrpc {
       ),
       DmSegMobileReply.fromBuffer,
       isolate: true,
+      accountScope: accountScope,
+      cancelToken: cancelToken,
     );
   }
 
-  static Future<LoadingState<DmViewReply>> dmView(int aid, int cid) {
+  static Future<LoadingState<DmViewReply>> dmView(
+    int aid,
+    int cid, {
+    AccountRoleScope? accountScope,
+    CancelToken? cancelToken,
+  }) {
     return GrpcReq.request(
       GrpcUrl.dmView,
       DmViewReq(pid: Int64(aid), oid: Int64(cid), type: 1),
       DmViewReply.fromBuffer,
+      accountScope: accountScope,
+      cancelToken: cancelToken,
     );
   }
 

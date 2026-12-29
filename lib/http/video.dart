@@ -249,7 +249,11 @@ abstract final class VideoHttp {
     bool voiceBalance = false,
     bool fallback = false,
     CancelToken? cancelToken,
+    AccountRoleScope? accountScope,
   }) async {
+    bool stale() =>
+        accountScope?.current == false || cancelToken?.isCancelled == true;
+    if (stale()) return const Error('Cancelled');
     final dmImgStr = Utils.base64EncodeRandomString(16, 64);
     final dmCoverImgStr = Utils.base64EncodeRandomString(32, 128);
     final params = await WbiSign.makSign({
@@ -283,12 +287,17 @@ abstract final class VideoHttp {
       'cur_language': ?language,
     });
 
+    if (stale()) return const Error('Cancelled');
     try {
       final res = await Request().get(
         fallback ? videoType.fallbackApi : videoType.api,
         queryParameters: params,
         cancelToken: cancelToken,
+        options: accountScope == null
+            ? null
+            : Options(extra: {'account': accountScope.account}),
       );
+      if (stale()) return const Error('Cancelled');
 
       if (res.data['code'] == 0) {
         late PlayUrlModel data;
@@ -322,6 +331,7 @@ abstract final class VideoHttp {
                 voiceBalance: voiceBalance,
                 fallback: true,
                 cancelToken: cancelToken,
+                accountScope: accountScope,
               );
             } else {
               final reason = result['not_playable_reason'];
@@ -359,6 +369,7 @@ abstract final class VideoHttp {
           voiceBalance: voiceBalance,
           fallback: fallback,
           cancelToken: cancelToken,
+          accountScope: accountScope,
         );
       }
       return Error(_parseVideoErr(res.data['code'], res.data['message']));
@@ -378,11 +389,19 @@ abstract final class VideoHttp {
   // 视频信息 标题、简介
   static Future<LoadingState<VideoDetailData>> videoIntro({
     required String bvid,
+    AccountRoleScope? accountScope,
   }) async {
+    if (accountScope?.current == false) return const Error('Cancelled');
+    final params = await WbiSign.makSign({'bvid': bvid});
+    if (accountScope?.current == false) return const Error('Cancelled');
     final res = await Request().get(
       Api.videoIntro,
-      queryParameters: await WbiSign.makSign({'bvid': bvid}),
+      queryParameters: params,
+      options: accountScope == null
+          ? null
+          : Options(extra: {'account': accountScope.account}),
     );
+    if (accountScope?.current == false) return const Error('Cancelled');
     if (res.data['code'] == 0) {
       return Success(VideoDetailData.fromJson(res.data['data']));
     } else {
@@ -910,18 +929,28 @@ abstract final class VideoHttp {
     required int cid,
     dynamic seasonId,
     dynamic epId,
+    AccountRoleScope? accountScope,
+    CancelToken? cancelToken,
   }) async {
     assert(aid != null || bvid != null);
+    if (accountScope?.current == false) return const Error('Cancelled');
+    final params = await WbiSign.makSign({
+      'aid': ?aid,
+      'bvid': ?bvid,
+      'cid': cid,
+      'season_id': ?seasonId,
+      'ep_id': ?epId,
+    });
+    if (accountScope?.current == false) return const Error('Cancelled');
     final res = await Request().get(
       Api.playInfo,
-      queryParameters: await WbiSign.makSign({
-        'aid': ?aid,
-        'bvid': ?bvid,
-        'cid': cid,
-        'season_id': ?seasonId,
-        'ep_id': ?epId,
-      }),
+      queryParameters: params,
+      cancelToken: cancelToken,
+      options: accountScope == null
+          ? null
+          : Options(extra: {'account': accountScope.account}),
     );
+    if (accountScope?.current == false) return const Error('Cancelled');
     if (res.data['code'] == 0) {
       return Success(PlayInfoData.fromJson(res.data['data']));
     } else {

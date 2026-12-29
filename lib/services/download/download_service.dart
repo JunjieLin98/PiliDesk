@@ -16,6 +16,7 @@ import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/sponsor_block.dart';
 import 'package:PiliPlus/http/video.dart';
+import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/video/play/url.dart' show Volume;
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
@@ -51,19 +52,27 @@ import 'package:synchronized/synchronized.dart';
 final class _EntryOwner {
   _EntryOwner(this.entry);
   final BiliDownloadEntryInfo entry;
-  bool valid = true;
+  bool _valid = true;
+  AccountRoleScope? queuedScope;
+  AccountRoleScope? transferScope;
+  bool get valid => _valid && (transferScope?.current ?? true);
+  set valid(bool value) => _valid = value;
   int playInfoRevision = 0;
 }
 
 // A retry is a new transfer, even for the same object, CID and path.
 final class _Transfer {
-  _Transfer(this.owner);
+  _Transfer(this.owner, this.scope) {
+    owner.transferScope = scope;
+  }
   final _EntryOwner owner;
+  final AccountRoleScope scope;
   BiliDownloadEntryInfo get entry => owner.entry;
   bool get valid => owner.valid;
   final cancel = CancelToken();
   DownloadManager? video;
   DownloadManager? audio;
+  bool committed = false;
   bool receivedHeaders = false;
   bool receivedAudioHeaders = false;
 }
@@ -92,6 +101,40 @@ class DownloadService extends GetxService {
   final _owners = Expando<_EntryOwner>();
   _Transfer? _active;
   bool _closing = false;
+  StreamSubscription<AccountType>? _accountChanges;
+
+  void _watchAccountChanges() {
+    _accountChanges ??= Accounts.roleChanges.listen((role) {
+      if (_closing || role != AccountType.video) return;
+      final run = _active;
+      if (run != null &&
+          !run.committed &&
+          !run.scope.current &&
+          !run.cancel.isCancelled) {
+        // Release a preparation waiter even when a provider cannot cancel.
+        run.cancel.cancel();
+      }
+      unawaited(
+        _downloadLock.synchronized(() async {
+          if (_closing) return;
+          if (_active case final active?
+              when !active.committed && !active.scope.current) {
+            await _stopActive(deleting: false);
+          }
+          var changed = false;
+          for (final entry in waitDownloadQueue) {
+            if (entry.status == .wait &&
+                _owner(entry).queuedScope?.current != true) {
+              _owner(entry).queuedScope = null;
+              entry.status = .pause;
+              changed = true;
+            }
+          }
+          if (changed) waitDownloadQueue.refresh();
+        }),
+      );
+    });
+  }
 
   _EntryOwner _owner(BiliDownloadEntryInfo entry) =>
       _owners[entry] ??= _EntryOwner(entry);
@@ -140,6 +183,8 @@ class DownloadService extends GetxService {
 
   Future<void> shutdown() {
     _closing = true;
+    unawaited(_accountChanges?.cancel());
+    _accountChanges = null;
     return _shutdown ??= _downloadLock.synchronized(() async {
       try {
         if (_active case final run?) {
@@ -241,7 +286,9 @@ class DownloadService extends GetxService {
             } else {
               // Leave an incomplete or damaged record available for retry.
               // Scanning a user-selected folder must never rewrite its files.
-              if (item.isCompleted) item.status = DownloadStatus.failDownload;
+              item.status = item.isCompleted
+                  ? DownloadStatus.failDownload
+                  : DownloadStatus.pause;
               queued.add(item..isCompleted = false);
             }
           } catch (e) {
@@ -466,7 +513,10 @@ class DownloadService extends GetxService {
   }
 
   Future<bool> _createDownload(BiliDownloadEntryInfo entry) async {
+    if (_closing) return false;
     final root = downloadPath;
+    final scope = AccountRoleScope(AccountType.video);
+    _watchAccountChanges();
     try {
       return await _downloadLock.synchronized(() async {
         // The public request may have raced another click or a directory scan.
@@ -485,6 +535,11 @@ class DownloadService extends GetxService {
           ..entryDirPath = entryDir.path;
         await _updateBiliDownloadEntryJson(entry, creating: true);
         if (_closing) return false;
+        if (scope.current) {
+          _owner(entry).queuedScope = scope;
+        } else {
+          entry.status = .pause;
+        }
         waitDownloadQueue.add(entry);
         if (_active == null) nextDownload();
         return true;
@@ -530,6 +585,11 @@ class DownloadService extends GetxService {
     BiliDownloadEntryInfo entry, {
     bool automatic = false,
   }) async {
+    if (_closing) return;
+    _watchAccountChanges();
+    final scope = automatic
+        ? _owner(entry).queuedScope
+        : AccountRoleScope(AccountType.video);
     final run = await _downloadLock.synchronized(() async {
       if (_closing ||
           entry.isCompleted ||
@@ -553,10 +613,24 @@ class DownloadService extends GetxService {
         return null;
       }
 
+      if (scope == null || !scope.current) {
+        _owner(entry).queuedScope = null;
+        _status(entry, DownloadStatus.pause);
+        waitDownloadQueue.refresh();
+        if (automatic) nextDownload();
+        return null;
+      }
       if (_active != null) await _stopActive(deleting: false);
       if (_closing) return null;
+      if (!scope.current) {
+        _owner(entry).queuedScope = null;
+        _status(entry, DownloadStatus.pause);
+        waitDownloadQueue.refresh();
+        if (automatic) nextDownload();
+        return null;
+      }
       _revoke(entry);
-      final next = _Transfer(_owner(entry));
+      final next = _Transfer(_owner(entry), scope);
       _active = next;
       // Rx compares entries by CID. Replacing an object must also notify
       // when two distinct local records happen to have the same CID.
@@ -589,7 +663,14 @@ class DownloadService extends GetxService {
       path.join(entry.entryDirPath, PathUtils.danmakuName),
     );
     if (isUpdate || !danmakuFile.existsSync()) {
+      final scope = AccountRoleScope(AccountType.main);
+      bool current() => owner.valid && scope.current;
+      final cancel = CancelToken();
+      final changes = Accounts.roleChanges.listen((_) {
+        if (!current() && !cancel.isCancelled) cancel.cancel();
+      });
       try {
+        if (!current()) return false;
         if (!isUpdate) {
           _status(entry, DownloadStatus.getDanmaku);
         }
@@ -601,30 +682,40 @@ class DownloadService extends GetxService {
         final danmaku = (await DmGrpc.dmSegMobile(
           cid: cid,
           segmentIndex: 1,
+          accountScope: scope,
+          cancelToken: cancel,
         )).data;
         for (var start = 2; start <= seg; start += _maxDanmakuConcurrency) {
-          if (!owner.valid) return false;
+          if (!current()) return false;
           final end = start + _maxDanmakuConcurrency - 1;
           final responses = await Future.wait([
             for (var index = start; index <= seg && index <= end; index++)
-              DmGrpc.dmSegMobile(cid: cid, segmentIndex: index),
+              DmGrpc.dmSegMobile(
+                cid: cid,
+                segmentIndex: index,
+                accountScope: scope,
+                cancelToken: cancel,
+              ),
           ]);
           for (final response in responses) {
             danmaku.elems.addAll(response.data.elems);
           }
           responses.clear();
         }
-        if (!owner.valid) return false;
+        if (!current()) return false;
         return await _saveAuxiliary(
           owner,
           danmakuFile,
           danmaku.writeToBuffer(),
+          current: current,
         );
       } catch (e) {
-        if (owner.valid && kDebugMode) {
+        if (current() && kDebugMode) {
           debugPrint('Danmaku unavailable: ${e.runtimeType}');
         }
         return false;
+      } finally {
+        await changes.cancel();
       }
     }
     return true;
@@ -648,7 +739,13 @@ class DownloadService extends GetxService {
                 extra: {'account': const NoAccount()},
               ),
             )).data;
-      return bytes != null && await _saveAuxiliary(run.owner, target, bytes);
+      return bytes != null &&
+          await _saveAuxiliary(
+            run.owner,
+            target,
+            bytes,
+            current: () => run.valid,
+          );
     } catch (_) {
       return false;
     }
@@ -656,15 +753,30 @@ class DownloadService extends GetxService {
 
   // Commit only locally produced bytes under the file lock. Never let a late
   // network callback create a missing entry directory or write into its retry.
-  Future<bool> _saveAuxiliary(_EntryOwner owner, File target, List<int> bytes) {
+  Future<bool> _saveAuxiliary(
+    _EntryOwner owner,
+    File target,
+    List<int> bytes, {
+    bool Function()? current,
+  }) {
     return _entryJsonLock.synchronized(() async {
-      if (!owner.valid) return false;
+      bool valid() => owner.valid && (current?.call() ?? true);
+      if (!valid()) return false;
       await _checkRecord(owner.entry);
-      if (!owner.valid) return false;
+      if (!valid()) return false;
       if (!target.parent.existsSync()) await target.parent.create();
-      if (!owner.valid) return false;
-      await target.writeAsBytes(bytes, flush: true);
-      return owner.valid;
+      if (!valid()) return false;
+      final staging = await target.parent.createTemp('.pilidesk-auxiliary-');
+      try {
+        final pending = File(path.join(staging.path, 'data'));
+        await pending.writeAsBytes(bytes, flush: true);
+        await _checkRecord(owner.entry);
+        if (!valid()) return false;
+        pending.renameSync(target.path);
+        return true;
+      } finally {
+        await staging.tryDel(recursive: true);
+      }
     });
   }
 
@@ -687,8 +799,9 @@ class DownloadService extends GetxService {
       'view_points': ?viewPoints,
       'season_info': ?seasonInfo,
     };
-    if (updates.isEmpty) return true;
+    if (updates.isEmpty) return owner.valid && (current?.call() ?? true);
     final entry = owner.entry;
+    var committed = false;
     try {
       await _updateBiliDownloadEntryJson(
         entry,
@@ -696,6 +809,7 @@ class DownloadService extends GetxService {
         captions: captions,
         current: current,
         onCommit: () {
+          committed = true;
           if (segments != null) entry.segments = segments;
           if (volume != null) entry.volume = volume;
           if (captions != null) entry.subtitles = captions.local;
@@ -703,7 +817,7 @@ class DownloadService extends GetxService {
           if (seasonInfo != null) entry.seasonInfo = seasonInfo;
         },
       );
-      return owner.valid && (current?.call() ?? true);
+      return committed;
     } on FileSystemException {
       return false;
     }
@@ -733,7 +847,9 @@ class DownloadService extends GetxService {
 
   Future<bool> updatePgcSegmentsAndVolume(BiliDownloadEntryInfo entry) async {
     final owner = _owner(entry);
-    if (!owner.valid) return false;
+    final scope = AccountRoleScope(AccountType.video);
+    bool current() => owner.valid && scope.current;
+    if (!current()) return false;
     final ep = entry.ep;
     if (ep == null) return false;
     final res = await VideoHttp.videoUrl(
@@ -749,14 +865,16 @@ class DownloadService extends GetxService {
         _ => .pgc,
       },
       voiceBalance: true,
+      accountScope: scope,
     );
-    if (!owner.valid) return false;
+    if (!current()) return false;
     if (res case Success(:final response)) {
       final clips = response.clipInfoList;
       return _saveMetadata(
         owner,
         segments: clips?.isNotEmpty == true ? clips : null,
         volume: response.volume,
+        current: current,
       );
     }
     return false;
@@ -767,24 +885,36 @@ class DownloadService extends GetxService {
     final owner = _owner(entry);
     if (!owner.valid) return false;
     final revision = ++owner.playInfoRevision;
+    final scope = AccountRoleScope(AccountType.main);
     bool current() =>
-        !_closing && owner.valid && revision == owner.playInfoRevision;
+        !_closing &&
+        owner.valid &&
+        scope.current &&
+        revision == owner.playInfoRevision;
+    final cancel = CancelToken();
+    final changes = Accounts.roleChanges.listen((_) {
+      if (!current() && !cancel.isCancelled) cancel.cancel();
+    });
     try {
       final pageData = entry.pageData;
       if (pageData == null) return true;
       final res = await VideoHttp.playInfo(
         bvid: entry.bvid,
         cid: pageData.cid,
+        accountScope: scope,
+        cancelToken: cancel,
       );
       if (!current()) return false;
       if (res case Success(:final response)) {
         final subtitles =
             response.subtitle?.subtitles ??
-            (!Accounts.main.isLogin
+            (!scope.account.isLogin
                 ? DmGrpc.dmViewToSubtitle(
                     (await DmGrpc.dmView(
                       entry.avid,
                       pageData.cid,
+                      accountScope: scope,
+                      cancelToken: cancel,
                     )).dataOrNull,
                   )
                 : null);
@@ -795,6 +925,7 @@ class DownloadService extends GetxService {
             subtitles,
             entry.entryDirPath,
             current,
+            cancelToken: cancel,
           );
           if (captions == null || !current()) return false;
         }
@@ -808,8 +939,12 @@ class DownloadService extends GetxService {
       }
       return false;
     } catch (error) {
-      if (kDebugMode) debugPrint('Play info unavailable: ${error.runtimeType}');
+      if (current() && kDebugMode) {
+        debugPrint('Play info unavailable: ${error.runtimeType}');
+      }
       return false;
+    } finally {
+      await changes.cancel();
     }
   }
 
@@ -823,7 +958,9 @@ class DownloadService extends GetxService {
 
   Future<bool> updateUgcVolume(BiliDownloadEntryInfo entry) async {
     final owner = _owner(entry);
-    if (!owner.valid) return false;
+    final scope = AccountRoleScope(AccountType.video);
+    bool current() => owner.valid && scope.current;
+    if (!current()) return false;
     assert(entry.ep == null);
     final res = await VideoHttp.videoUrl(
       avid: entry.avid,
@@ -833,10 +970,11 @@ class DownloadService extends GetxService {
       tryLook: false,
       videoType: .ugc,
       voiceBalance: true,
+      accountScope: scope,
     );
-    if (!owner.valid) return false;
+    if (!current()) return false;
     if (res case Success(:final response)) {
-      return _saveMetadata(owner, volume: response.volume);
+      return _saveMetadata(owner, volume: response.volume, current: current);
     }
     return false;
   }
@@ -862,11 +1000,13 @@ class DownloadService extends GetxService {
   }) async {
     assert(entry.ep == null);
     final owner = _owner(entry);
-    if (!owner.valid) return false;
+    final scope = AccountRoleScope(AccountType.heartbeat);
+    bool current() => owner.valid && scope.current;
+    if (!current()) return false;
     try {
       final bvid = entry.bvid;
-      final res = await VideoHttp.videoIntro(bvid: bvid);
-      if (!owner.valid) return false;
+      final res = await VideoHttp.videoIntro(bvid: bvid, accountScope: scope);
+      if (!current()) return false;
       if (res case Success(:final response)) {
         if (response.hasSeason) {
           int indexInSeason = 0;
@@ -876,6 +1016,7 @@ class DownloadService extends GetxService {
                 final saved = await _saveMetadata(
                   owner,
                   seasonInfo: response.seasonInfo(indexInSeason),
+                  current: current,
                 );
                 if (saved && refresh) flagNotifier.refresh();
                 return saved;
@@ -958,6 +1099,7 @@ class DownloadService extends GetxService {
         source: entry.source,
         pageData: entry.pageData,
         cancelToken: run.cancel,
+        accountScope: run.scope,
       );
       if (!run.valid) return;
       if (qaBefore != entry.preferedVideoQuality) waitDownloadQueue.refresh();
@@ -1007,7 +1149,7 @@ class DownloadService extends GetxService {
       }
       // Losing the record during cover or subtitle IO also loses permission
       // to write media. A failed preparation must not start either stream.
-      await _updateBiliDownloadEntryJson(entry);
+      await _updateBiliDownloadEntryJson(entry, current: () => run.valid);
       if (!run.valid) return;
       _status(entry, DownloadStatus.downloading);
       if (!run.valid) return;
@@ -1141,7 +1283,9 @@ class DownloadService extends GetxService {
             }
             if (!valid()) return;
             beforeCommit?.call();
-            await pending.rename(target.path);
+            // Synchronous atomic rename is the publication boundary; no
+            // account-role event can interleave between validation and rename.
+            pending.renameSync(target.path);
             committed = true;
             break;
           } on FileSystemException catch (error) {
@@ -1155,13 +1299,13 @@ class DownloadService extends GetxService {
             if (delayMillis < 80) delayMillis *= 2;
           }
         }
+        if (committed && onCommit != null) await onCommit();
       } finally {
         if (!committed && captions != null) await captions.discard();
         await staging.tryDel(recursive: true);
       }
-      // Publish the in-memory result in the same critical section as the
-      // replacement. Later writers must always see the certified status.
-      if (committed && owner.valid && onCommit != null) await onCommit();
+      // Publication occurred at the rename boundary, before yielding to
+      // staging cleanup, so a later account change cannot undo the commit.
     });
   }
 
@@ -1171,7 +1315,7 @@ class DownloadService extends GetxService {
     int total, {
     bool audio = false,
   }) {
-    if (!identical(_active, run)) return;
+    if (!identical(_active, run) || !run.valid) return;
     final entry = run.entry;
     if (!run.receivedHeaders && !run.receivedAudioHeaders) {
       // The retry may use a new representation. Wait for each manager's
@@ -1202,7 +1346,7 @@ class DownloadService extends GetxService {
   }
 
   void _onDone(_Transfer run, Object? error, {required bool audio}) {
-    if (!identical(_active, run)) return;
+    if (!identical(_active, run) || !run.valid) return;
     if (error != null) {
       unawaited(
         _fail(
@@ -1225,6 +1369,10 @@ class DownloadService extends GetxService {
   Future<void> _fail(_Transfer run, DownloadStatus status) =>
       _downloadLock.synchronized(() async {
         if (!identical(_active, run)) return;
+        if (!run.scope.current) {
+          await _stopActive(deleting: false);
+          return;
+        }
         await _retire(run, deleting: false);
         _status(run.entry, status);
       });
@@ -1232,6 +1380,10 @@ class DownloadService extends GetxService {
   Future<void> _completeDownload(_Transfer run) =>
       _downloadLock.synchronized(() async {
         if (!identical(_active, run)) return;
+        if (!run.scope.current) {
+          await _stopActive(deleting: false);
+          return;
+        }
         final entry = run.entry;
         try {
           // A switch cannot interleave the atomic rename and publication. No
@@ -1239,6 +1391,7 @@ class DownloadService extends GetxService {
           await _updateBiliDownloadEntryJson(
             entry,
             updates: const {'is_completed': true},
+            current: () => run.valid,
             beforeCommit: () {
               // One sink may have closed long before its peer or a Windows
               // reader released the record. Verify both at the rename boundary.
@@ -1246,6 +1399,9 @@ class DownloadService extends GetxService {
               run.audio?.verifyCompletedFile();
             },
             onCommit: () async {
+              // Authorization was current at the synchronous durable rename.
+              // A later role change cannot revoke a committed local file.
+              run.committed = true;
               await Future.wait([
                 run.video!.releaseReceipt(),
                 if (run.audio != null) run.audio!.releaseReceipt(),
@@ -1258,9 +1414,18 @@ class DownloadService extends GetxService {
               downloadList.insert(0, entry);
               curDownload.value = null;
               waitDownloadQueue.removeWhere((e) => identical(e, entry));
+              flagNotifier.refresh();
             },
           );
+          if (identical(_active, run) && !run.scope.current) {
+            await _stopActive(deleting: false);
+            return;
+          }
         } on FileSystemException catch (error) {
+          if (!run.scope.current) {
+            await _stopActive(deleting: false);
+            return;
+          }
           await _retire(run, deleting: false);
           _status(entry, DownloadStatus.failDownload);
           if (kDebugMode) {
@@ -1268,7 +1433,6 @@ class DownloadService extends GetxService {
           }
           return;
         }
-        flagNotifier.refresh();
         nextDownload();
       });
 
@@ -1283,7 +1447,7 @@ class DownloadService extends GetxService {
   Future<void> _retire(_Transfer run, {required bool deleting}) async {
     _active = null;
     _revoke(run.entry);
-    run.cancel.cancel();
+    if (!run.cancel.isCancelled) run.cancel.cancel();
     await Future.wait([
       if (run.video != null) run.video!.cancel(isDelete: deleting),
       if (run.audio != null) run.audio!.cancel(isDelete: deleting),

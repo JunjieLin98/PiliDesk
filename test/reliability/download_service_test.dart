@@ -177,6 +177,7 @@ void main() {
       onTimeout: () {},
     );
     await service.cancelDownload(isDelete: true, downloadNext: false);
+    await service.shutdown();
     await dir.delete(recursive: true);
   });
   Future<void> finish(StreamController<Uint8List> stream, List<int> data) {
