@@ -102,10 +102,21 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
   }
 
   // 获取视频简介&分p
+  int _introEpoch = 0;
+  bool _introCurrent(int epoch, String source) =>
+      !isClosed && epoch == _introEpoch && bvid == source;
+
+  Future<LoadingState<VideoDetailData>> fetchVideoIntro(String bvid) =>
+      VideoHttp.videoIntro(bvid: bvid);
+
   @override
   Future<void> queryVideoIntro() async {
+    if (isClosed) return;
+    final epoch = ++_introEpoch;
+    final source = bvid;
     queryVideoTags();
-    final res = await VideoHttp.videoIntro(bvid: bvid);
+    final res = await fetchVideoIntro(source);
+    if (!_introCurrent(epoch, source)) return;
     if (res case Success(:final response)) {
       if (response.redirectUrl != null &&
           videoDetailCtr.epId == null &&
@@ -199,11 +210,14 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
 
   // 获取up主粉丝数
   Future<void> queryUserStat(List<Staff>? staff) async {
+    final epoch = _introEpoch;
+    final source = bvid;
     if (staff != null && staff.isNotEmpty) {
       final res = await Request().get(
         Api.relations,
         queryParameters: {'fids': staff.map((item) => item.mid).join(',')},
       );
+      if (!_introCurrent(epoch, source)) return;
       if (res.data['code'] == 0) {
         staffRelations.addAll({'status': true, ...?res.data['data']});
       }
@@ -213,6 +227,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
         return;
       }
       final res = await MemberHttp.memberCardInfo(mid: mid);
+      if (!_introCurrent(epoch, source)) return;
       if (res case Success(:final response)) {
         userStat.value = response;
       }
@@ -220,7 +235,14 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
   }
 
   Future<void> queryAllStatus() async {
-    final result = await VideoHttp.videoRelation(bvid: bvid);
+    final epoch = _introEpoch;
+    final source = bvid;
+    final accountRevision = Accounts.requestRevision;
+    final result = await VideoHttp.videoRelation(bvid: source);
+    if (!_introCurrent(epoch, source) ||
+        accountRevision != Accounts.requestRevision) {
+      return;
+    }
     if (result case Success(:final response)) {
       late final stat = videoDetail.value.stat;
       if (response.like!) {
@@ -461,11 +483,18 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
 
   // 查询关注状态
   Future<void> queryFollowStatus() async {
+    final epoch = _introEpoch;
+    final source = bvid;
+    final accountRevision = Accounts.requestRevision;
     final videoDetail = this.videoDetail.value;
     if (videoDetail.owner == null || videoDetail.staff?.isNotEmpty == true) {
       return;
     }
     final res = await UserHttp.userRelation(videoDetail.owner!.mid!);
+    if (!_introCurrent(epoch, source) ||
+        accountRevision != Accounts.requestRevision) {
+      return;
+    }
     if (res case Success(:final response)) {
       if (response.special == 1) response.attribute = -10;
       followStatus.value = response;
