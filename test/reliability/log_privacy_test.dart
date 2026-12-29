@@ -18,7 +18,7 @@ void main() {
     );
   });
   test('unknown transport error must not expose credentials or URL', () async {
-    final uri =
+    const uri =
         'https://api.bilibili.com/x?access_key=SYNTHETIC_A&csrf=SYNTHETIC_B';
     final error = DioException(
       requestOptions: RequestOptions(path: uri),

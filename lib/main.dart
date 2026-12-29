@@ -205,9 +205,9 @@ void main() async {
     final fileHandler = await JsonFileHandler.init();
 
     Catcher2(
-      [?fileHandler, const ConsoleHandler()],
+      [?fileHandler, if (!Platform.isWindows) const ConsoleHandler()],
       const MyApp(),
-      logger: logger,
+      logger: Platform.isWindows ? privateCrashLogger : logger,
       customParameters: customParameters,
     );
   } else {

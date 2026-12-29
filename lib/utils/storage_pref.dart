@@ -654,7 +654,7 @@ abstract final class Pref {
       _setting.get(SettingBoxKey.banWordForDyn, defaultValue: '');
 
   static bool get enableLog =>
-      _setting.get(SettingBoxKey.enableLog, defaultValue: true);
+      _setting.get(SettingBoxKey.enableLog, defaultValue: !Platform.isWindows);
 
   static bool get disableAudioCDN =>
       _setting.get(SettingBoxKey.disableAudioCDN, defaultValue: false);

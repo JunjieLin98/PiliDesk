@@ -1,5 +1,4 @@
 import 'dart:async' show Timer;
-import 'dart:convert' show jsonDecode;
 
 import 'package:PiliPlus/common/widgets/button/icon_button.dart';
 import 'package:PiliPlus/common/widgets/loading_widget/loading_widget.dart';
@@ -8,6 +7,7 @@ import 'package:PiliPlus/common/widgets/view_safe_area.dart';
 import 'package:PiliPlus/common/widgets/view_sliver_safe_area.dart';
 import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
+import 'package:PiliPlus/utils/json_file_handler.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
@@ -41,33 +41,21 @@ class _LogsPageState extends State<LogsPage> {
   void _initDeviceInfo() {
     if (Catcher2.instance case final c?) {
       _deviceInfo = _ExpandedItem((
-        c.deviceParameters,
-        c.applicationParameters,
-        c.customParameters,
+        JsonFileHandler.safeDeviceParameters(c.deviceParameters),
+        JsonFileHandler.safeApplicationParameters(c.applicationParameters),
+        JsonFileHandler.safeCustomParameters(c.customParameters),
       ));
     }
   }
 
   Future<void> getLog() async {
-    final logsPath = await LoggerUtils.getLogsPath();
-    logsContent = (await logsPath.readAsLines()).reversed.map((i) {
-      try {
-        final log = Report.fromJson(jsonDecode(i));
-        return _ExpandedItem(log);
-      } catch (e, s) {
-        return _ExpandedItem(
-          Report(
-            'Parse log failed: $e\n\n\n$i',
-            s,
-            DateTime.now(),
-            const {},
-            const {},
-            const {},
-            null,
-          ),
-        );
-      }
-    }).toList();
+    try {
+      logsContent = (await JsonFileHandler.readReports())
+          .map(_ExpandedItem.new)
+          .toList();
+    } catch (_) {
+      logsContent = [];
+    }
     if (mounted) {
       setState(() {});
     }

@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:PiliPlus/utils/json_file_handler.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
-import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:catcher_2/utils/log_printer.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
@@ -16,6 +15,9 @@ final logger = Logger(
   ),
   level: kDebugMode ? .trace : .warning,
 );
+
+// Catcher2 may include raw exception messages in its internal logging.
+final privateCrashLogger = Logger(level: Level.off);
 
 abstract final class LoggerUtils {
   static File? _logFile;
@@ -36,14 +38,7 @@ abstract final class LoggerUtils {
 
   static Future<bool> clearLogs() async {
     try {
-      if (Pref.enableLog) {
-        await JsonFileHandler.add(
-          (raf) => raf.setPosition(0).then((raf) => raf.truncate(0)),
-        );
-      } else {
-        final file = await getLogsPath();
-        await file.writeAsBytes(const [], flush: true);
-      }
+      await JsonFileHandler.clear();
     } catch (e) {
       // if (kDebugMode) debugPrint('Error clearing file: $e');
       return false;
