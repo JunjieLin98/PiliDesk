@@ -3,10 +3,19 @@
 #include <windows.h>
 
 #include "flutter_window.h"
+#include "launch_policy.h"
 #include "utils.h"
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  if (!PiliDeskConfigureDllSearch()) {
+    return EXIT_FAILURE;
+  }
+  const auto data_directory = PiliDeskApplicationDataDirectory();
+  if (!data_directory) {
+    return EXIT_FAILURE;
+  }
+
   // No protocol registration or forwarding to another Flutter application.
   // Keep this per-session handle alive until process exit to protect Hive.
   HANDLE singleton = ::CreateMutexW(nullptr, FALSE, L"Local\\PiliDesk.Runner");
@@ -32,7 +41,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins.
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-  flutter::DartProject project(L"data");
+  flutter::DartProject project(*data_directory);
 
   // https://github.com/flutter/flutter/issues/188635
   // https://github.com/flutter/flutter/issues/191050

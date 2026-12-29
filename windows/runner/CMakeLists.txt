@@ -20,6 +20,11 @@ add_executable(${BINARY_NAME} WIN32
 # Apply the standard set of build settings. This can be removed for applications
 # that need different build settings.
 apply_standard_settings(${BINARY_NAME})
+# Limit this runner's pre-entrypoint imports to the app directory and
+# System32 on supported Windows 10/11. This is not an app-wide code signature.
+if(MSVC)
+  target_link_options(${BINARY_NAME} PRIVATE "/DEPENDENTLOADFLAG:0xA00")
+endif()
 
 # Add preprocessor definitions for the build version.
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION=\"${FLUTTER_VERSION}\"")

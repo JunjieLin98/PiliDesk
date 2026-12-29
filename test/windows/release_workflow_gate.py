@@ -42,6 +42,20 @@ class ReleaseWorkflowGate(unittest.TestCase):
         self.assertNotIn("--continue-at -", text)
         self.assertTrue((ROOT / "tool/windows_verified_download.ps1").is_file())
 
+    def test_hosted_qualification_requires_install_parity_before_sealing(self):
+        text = (ACTIVE / "win_x64.yml").read_text(encoding="utf-8")
+        package = text.index("./tool/windows.ps1 Package")
+        install = text.index("./tool/windows_installer_qualification.ps1")
+        seal = text.index("id: seal_qualification")
+        self.assertLess(package, install)
+        self.assertLess(install, seal)
+        self.assertIn("dist/WINDOWS_INSTALLER_QUALIFICATION.json", text)
+        self.assertNotIn("continue-on-error: true", text)
+        script = (ROOT / "tool/windows_installer_qualification.ps1").read_text(encoding="utf-8")
+        for required in ("PILIDESKQA=1", "VERYSILENT", "same-version-reinstall", "Get-FileHash",
+                         "Capture-UserInstallFootprint", "Start-Process", "WindowStyle Hidden"):
+            self.assertIn(required, script)
+
     def test_inno_deprecation_is_removed_without_widening_architecture(self):
         text = (ROOT / "windows/packaging/exe/inno_setup.iss").read_text(encoding="utf-8-sig")
         for option in ["ArchitecturesAllowed", "ArchitecturesInstallIn64BitMode"]:

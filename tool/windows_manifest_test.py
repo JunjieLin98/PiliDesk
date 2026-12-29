@@ -19,6 +19,15 @@ class ManifestTests(unittest.TestCase):
         dpi = root.find('.//{http://schemas.microsoft.com/SMI/2016/WindowsSettings}dpiAwareness')
         self.assertEqual(dpi.text, 'PerMonitorV2')
 
+    def test_runner_uses_executable_relative_data_and_restricted_dll_search(self):
+        main = (ROOT / 'windows/runner/main.cpp').read_text(encoding='utf-8')
+        link = (ROOT / 'windows/runner/CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertIn('PiliDeskConfigureDllSearch()', main)
+        self.assertIn('PiliDeskApplicationDataDirectory()', main)
+        self.assertNotIn('DartProject project(L"data")', main)
+        self.assertLess(main.index('PiliDeskConfigureDllSearch()'), main.index('flutter::DartProject'))
+        self.assertIn('/DEPENDENTLOADFLAG:0xA00', link)
+
     def test_shortcuts_and_postinstall_start_in_the_application_directory(self):
         section = ''
         icons = 0

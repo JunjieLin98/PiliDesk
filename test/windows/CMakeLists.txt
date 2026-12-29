@@ -20,3 +20,21 @@ else()
   target_compile_options(webview_navigation_test PRIVATE -UNDEBUG)
 endif()
 add_test(NAME webview_navigation COMMAND webview_navigation_test)
+
+# Headless native proof that default CWD DLL lookup is removed and the data
+# directory remains anchored to the executable. The DLL is a benign fixture.
+add_library(pilidesk_search_fixture SHARED launch_policy_fixture.cpp)
+set_target_properties(pilidesk_search_fixture PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/untrusted"
+  MSVC_RUNTIME_LIBRARY MultiThreaded$<$<CONFIG:Debug>:Debug>)
+add_executable(launch_policy_test launch_policy_test.cpp)
+target_include_directories(launch_policy_test PRIVATE ../../windows/runner)
+target_compile_features(launch_policy_test PRIVATE cxx_std_17)
+if(MSVC)
+  target_compile_options(launch_policy_test PRIVATE /UNDEBUG)
+  target_link_options(launch_policy_test PRIVATE "/DEPENDENTLOADFLAG:0xA00")
+else()
+  target_compile_options(launch_policy_test PRIVATE -UNDEBUG)
+endif()
+add_dependencies(launch_policy_test pilidesk_search_fixture)
+add_test(NAME launch_policy COMMAND launch_policy_test $<TARGET_FILE:pilidesk_search_fixture>)
