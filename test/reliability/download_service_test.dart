@@ -471,7 +471,16 @@ void main() {
   test('combined progress counts audio-first and never completes after truncated video', () async {
     await finish(media.audio, [5, 6, 7]);
     media.video.add(Uint8List.fromList([1]));
-    await _until(() => entry.downloadedBytes == 1);
+    // Closing the fixture stream does not await the peer manager's validated
+    // headers or progress callback. Until both transfers report their known
+    // lengths, the correct progress bar is indeterminate.
+    await _until(
+      () =>
+          entry.downloadedBytes == 1 &&
+          entry.totalBytes == 4 &&
+          entry.audioDownloadedBytes == 3 &&
+          entry.audioTotalBytes == 3,
+    );
     expect(indicator(), closeTo(4 / 7, .0001));
     await media.video.close();
     await _until(() => entry.status == DownloadStatus.failDownload);
