@@ -84,6 +84,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
     super.initState();
     if (widget.index != -1) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
         _listController.jumpToItem(
           index: widget.index,
           scrollController: widget.scrollController,
@@ -315,13 +316,29 @@ class _DownloadPanelState extends State<DownloadPanel> {
     );
   }
 
+  final _pending = <int>{};
+
   @pragma('vm:notify-debugger-on-exception')
-  bool _onDownload({
+  Future<bool> _onDownload({
     required int indexInSeason,
     required ugc.BaseEpisodeItem episode,
     bool isDownloadAll = false,
     ugc.EpisodeItem? parent,
-  }) {
+  }) async {
+    // A multipart item can have its first part cached while other parts
+    // still need to be enqueued. Deduplicate individual CIDs, not the parent.
+    if (episode is ugc.EpisodeItem && episode.pages!.length > 1) {
+      if (!isDownloadAll) return false;
+      final created = await Future.wait([
+        for (final part in episode.pages!)
+          _onDownload(
+            indexInSeason: indexInSeason,
+            episode: part,
+            parent: episode,
+          ),
+      ]);
+      return created.any((saved) => saved);
+    }
     final cid = episode.cid;
     // on download
     if (cid == null) {
@@ -329,34 +346,13 @@ class _DownloadPanelState extends State<DownloadPanel> {
       return false;
     }
 
-    if (cidSet.contains(cid)) {
-      if (kDebugMode) {
-        SmartDialog.showToast('downloaded');
-      }
-      return false;
-    }
-
-    if (episode is ugc.EpisodeItem) {
-      final pages = episode.pages!;
-      if (pages.length > 1) {
-        if (isDownloadAll) {
-          for (int i = 0; i < pages.length; i++) {
-            _onDownload(
-              indexInSeason: indexInSeason,
-              episode: pages[i],
-              parent: episode,
-            );
-          }
-          return true;
-        }
-        return false;
-      }
-    }
+    if (cidSet.contains(cid) || !_pending.add(cid)) return false;
 
     try {
+      final bool saved;
       switch (episode) {
         case Part part:
-          _downloadService.downloadVideo(
+          saved = await _downloadService.downloadVideo(
             page: part,
             videoDetail: parent == null ? widget.videoDetail : null,
             videoArc: parent,
@@ -367,7 +363,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
           );
           break;
         case ugc.EpisodeItem episode:
-          _downloadService.downloadVideo(
+          saved = await _downloadService.downloadVideo(
             page: episode.pages!.first,
             videoDetail: null,
             videoArc: episode,
@@ -378,7 +374,7 @@ class _DownloadPanelState extends State<DownloadPanel> {
           );
           break;
         case pgc.EpisodeItem episode:
-          _downloadService.downloadBangumi(
+          saved = await _downloadService.downloadBangumi(
             index: indexInSeason,
             pgcItem: widget.pgcItem!,
             episode: episode,
@@ -387,12 +383,22 @@ class _DownloadPanelState extends State<DownloadPanel> {
             audioOnly: _audioOnly,
           );
           break;
+        default:
+          return false;
+      }
+      if (!mounted) return false;
+      if (!saved) {
+        SmartDialog.showToast('缓存任务未添加，请检查存储位置或已有任务');
+        return false;
       }
       cidSet.add(cid);
       return true;
     } catch (e, s) {
+      if (!mounted) return false;
       Utils.reportError(e, s);
       SmartDialog.showToast(e.toString());
+    } finally {
+      _pending.remove(cid);
     }
     return false;
   }
@@ -475,11 +481,12 @@ class _DownloadPanelState extends State<DownloadPanel> {
                 }
               }
               if (!parentContext.mounted) return;
-              if (_onDownload(
-                indexInSeason: index,
-                episode: episode,
-                isDownloadAll: isDownloadAll,
-              )) {
+              if (await _onDownload(
+                    indexInSeason: index,
+                    episode: episode,
+                    isDownloadAll: isDownloadAll,
+                  ) &&
+                  parentContext.mounted) {
                 parentContext.refresh();
               }
             },
@@ -619,14 +626,16 @@ class _DownloadPanelState extends State<DownloadPanel> {
                 showConfirmDialog(
                   context: context,
                   title: const Text('确定缓存全部？'),
-                  onConfirm: () {
-                    for (int i = 0; i < widget.episodes.length; i++) {
-                      _onDownload(
-                        indexInSeason: i,
-                        episode: widget.episodes[i],
-                        isDownloadAll: true,
-                      );
-                    }
+                  onConfirm: () async {
+                    if (!mounted) return;
+                    await Future.wait([
+                      for (int i = 0; i < widget.episodes.length; i++)
+                        _onDownload(
+                          indexInSeason: i,
+                          episode: widget.episodes[i],
+                          isDownloadAll: true,
+                        ),
+                    ]);
                     if (mounted) setState(() {});
                   },
                 );

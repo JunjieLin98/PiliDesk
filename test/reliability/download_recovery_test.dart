@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
+import 'package:PiliPlus/models_new/pgc/pgc_info_model/episode.dart' as pgc;
+import 'package:PiliPlus/models_new/pgc/pgc_info_model/result.dart';
 import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/models_new/video/video_detail/page.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
@@ -385,20 +387,23 @@ void main() {
     final folder = await Directory.fromUri(root.uri.resolve('42/c_16/'))
         .create(recursive: true);
     await File.fromUri(folder.uri.resolve(PathUtils.coverName)).create();
-    for (var i = 0; i < 2; i++) {
-      service.downloadVideo(
-        page: Part(cid: 16, page: 1, duration: 60),
-        videoDetail: VideoDetailData(
-          aid: 42,
-          bvid: 'fixture',
-          pic: '',
-          title: 'repeat',
+    final created = await Future.wait([
+      for (var i = 0; i < 2; i++)
+        service.downloadVideo(
+          page: Part(cid: 16, page: 1, duration: 60),
+          videoDetail: VideoDetailData(
+            aid: 42,
+            bvid: 'fixture',
+            pic: '',
+            title: 'repeat',
+          ),
+          videoQuality: VideoQuality.fromCode(80),
+          audioQuality: AudioQuality.k192,
+          audioOnly: true,
         ),
-        videoQuality: VideoQuality.fromCode(80),
-        audioQuality: AudioQuality.k192,
-        audioOnly: true,
-      );
-    }
+    ]);
+    expect(created, [true, false]);
+    expect(File('${folder.path}/entry.json').existsSync(), isTrue);
     await _until(() => service.downloadList.isNotEmpty);
     await service.readEntryMetadata(folder.path);
     expect(adapter.preparations, [16]);
@@ -1273,5 +1278,45 @@ void main() {
     await first.delete();
     expect(await service.updatePlayInfo(a), isTrue);
     expect(await first.readAsBytes(), known);
+  });
+
+  test('PGC creation acknowledges one durable record and never adopts a conflicting entry', () async {
+    final a = await add(78);
+    adapter.blockFirst = true;
+    final started = service.queueDownload(a);
+    await _until(() => adapter.preparations.isNotEmpty);
+    Future<bool> submit() => service.downloadBangumi(
+      index: 1,
+      pgcItem: PgcInfoModel(seasonId: 321, seasonTitle: 'fixture'),
+      episode: pgc.EpisodeItem(
+        id: 91,
+        aid: 543,
+        cid: 79,
+        bvid: 'fixture',
+        cover: '',
+        title: '1',
+      ),
+      quality: VideoQuality.fromCode(80),
+      audioQuality: AudioQuality.k192,
+      audioOnly: false,
+    );
+    final folder = await Directory.fromUri(root.uri.resolve('s_321/91/'))
+        .create(recursive: true);
+    final file = File.fromUri(folder.uri.resolve('entry.json'));
+    await file.writeAsString('not ours');
+    expect(await submit(), isFalse);
+    expect(await file.readAsString(), 'not ours');
+    expect(service.waitDownloadQueue.map((e) => e.cid), [78]);
+    await file.delete();
+    expect(await Future.wait([submit(), submit()]), [true, false]);
+    expect(
+      (await service.readEntryMetadata(folder.path))?['source']['cid'],
+      79,
+    );
+    expect(service.waitDownloadQueue.map((e) => e.cid), [78, 79]);
+    await service.shutdown();
+    adapter.release();
+    await started;
+    expect(adapter.preparations, [78]);
   });
 }

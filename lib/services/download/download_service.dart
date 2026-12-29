@@ -44,7 +44,6 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:dio/dio.dart' show CancelToken, Options;
 import 'package:flutter/foundation.dart'
     show kDebugMode, debugPrint, VoidCallback;
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as path;
 import 'package:synchronized/synchronized.dart';
@@ -333,7 +332,7 @@ class DownloadService extends GetxService {
     return true;
   }
 
-  void downloadVideo({
+  Future<bool> downloadVideo({
     required Part page,
     VideoDetailData? videoDetail,
     ugc.EpisodeItem? videoArc,
@@ -341,13 +340,13 @@ class DownloadService extends GetxService {
     required AudioQuality audioQuality,
     SeasonInfo? seasonInfo,
     required bool audioOnly,
-  }) {
+  }) async {
     final cid = page.cid!;
     if (downloadList.indexWhere((e) => e.cid == cid) != -1) {
-      return;
+      return false;
     }
     if (waitDownloadQueue.indexWhere((e) => e.cid == cid) != -1) {
-      return;
+      return false;
     }
     final pageData = PageInfo(
       cid: cid,
@@ -397,23 +396,23 @@ class DownloadService extends GetxService {
       pageData: pageData,
       seasonInfo: seasonInfo,
     );
-    _createDownload(entry);
+    return _createDownload(entry);
   }
 
-  void downloadBangumi({
+  Future<bool> downloadBangumi({
     required int index,
     required PgcInfoModel pgcItem,
     required pgc.EpisodeItem episode,
     required VideoQuality quality,
     required AudioQuality audioQuality,
     required bool audioOnly,
-  }) {
+  }) async {
     final cid = episode.cid!;
     if (downloadList.indexWhere((e) => e.cid == cid) != -1) {
-      return;
+      return false;
     }
     if (waitDownloadQueue.indexWhere((e) => e.cid == cid) != -1) {
-      return;
+      return false;
     }
     final currentTime = DateTime.now().millisecondsSinceEpoch;
     final source = SourceInfo(
@@ -471,36 +470,38 @@ class DownloadService extends GetxService {
       ownerName: pgcItem.upInfo?.uname,
       pageData: null,
     );
-    _createDownload(entry);
+    return _createDownload(entry);
   }
 
-  Future<void> _createDownload(BiliDownloadEntryInfo entry) async {
+  Future<bool> _createDownload(BiliDownloadEntryInfo entry) async {
     final root = downloadPath;
     try {
-      await _downloadLock.synchronized(() async {
+      return await _downloadLock.synchronized(() async {
         // The public request may have raced another click or a directory scan.
         if (_closing ||
             !path.equals(root, downloadPath) ||
             downloadList
                 .followedBy(waitDownloadQueue)
                 .any((e) => e.cid == entry.cid)) {
-          return;
+          return false;
         }
         final entryDir = await _getDownloadEntryDir(entry);
         final file = File(path.join(entryDir.path, _entryFile));
-        if (file.existsSync()) return;
+        if (file.existsSync()) return false;
         entry
           ..pageDirPath = entryDir.parent.path
           ..entryDirPath = entryDir.path;
         await _updateBiliDownloadEntryJson(entry, creating: true);
+        if (_closing) return false;
         waitDownloadQueue.add(entry);
         if (_active == null) nextDownload();
+        return true;
       });
     } on FileSystemException catch (error) {
       if (kDebugMode) {
         debugPrint('Cannot create download: ${error.osError?.errorCode}');
       }
-      SmartDialog.showToast('无法创建下载，请检查存储位置');
+      return false;
     }
   }
 

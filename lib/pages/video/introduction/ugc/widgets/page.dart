@@ -31,7 +31,7 @@ class PagePanel extends StatefulWidget {
 
   final bool? isCurr;
   final Set<int>? cidSet;
-  final bool Function(Part part)? onDownload;
+  final Future<bool> Function(Part part)? onDownload;
 
   final bool showList; // ugc side panel
   final VoidCallback? onBack; // episode panel
@@ -204,9 +204,9 @@ class _PagePanelState extends State<PagePanel> {
         borderRadius: const .all(.circular(6)),
         child: InkWell(
           borderRadius: const .all(.circular(6)),
-          onTap: () {
+          onTap: () async {
             if (widget.onDownload case final onDownload?) {
-              if (onDownload(item) && mounted) {
+              if (await onDownload(item) && mounted) {
                 setState(() {});
               }
               return;
