@@ -228,21 +228,10 @@ void main() {
       final reader = () async {
         while (!done) {
           try {
-            final record = jsonDecode(await file.readAsString());
-            if (record is! Map<String, dynamic> || record['avid'] != 42) {
+            final record = await service.readEntryMetadata(entry.entryDirPath);
+            if (record == null || record['avid'] != 42) {
               invalidReads.add('unexpected entry record');
             }
-          } on FileSystemException catch (error) {
-            // An external Windows reader racing a replacement can receive a
-            // transient sharing error. The application reader uses the same
-            // lock as writers; external readers may retry, but malformed JSON
-            // (the regression) must never be accepted.
-            final code = error.osError?.errorCode;
-            if (Platform.isWindows && (code == 5 || code == 32 || code == 33)) {
-              await Future<void>.delayed(const Duration(milliseconds: 2));
-              continue;
-            }
-            invalidReads.add(error.runtimeType.toString());
           } catch (error) {
             invalidReads.add(error.runtimeType.toString());
           }
@@ -271,6 +260,54 @@ void main() {
       final saved = jsonDecode(await file.readAsString());
       expect(saved['segments'], entry.toJson()['segments']);
     },
+  );
+  test(
+    'brief external file lock allows a coherent metadata update after release',
+    () async {
+      final file = File.fromUri(dir.uri.resolve('entry.json'));
+      expect(await service.updateUgcSegments(entry), isTrue);
+      final before = await file.readAsString();
+      final handle = await file.open();
+      final update = service.updateUgcSegments(entry);
+      try {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(await file.readAsString(), before);
+      } finally {
+        await handle.close();
+      }
+      expect(await update, isTrue);
+      final after = await service.readEntryMetadata(entry.entryDirPath);
+      expect(after?['segments'], entry.toJson()['segments']);
+    },
+    skip: !Platform.isWindows,
+  );
+  test(
+    'a persistently locked entry record cannot report a completed download',
+    () async {
+      final file = File.fromUri(dir.uri.resolve('entry.json'));
+      // Both initial writes have settled once this explicit update returns.
+      expect(await service.updateUgcSegments(entry), isTrue);
+      final before = await file.readAsString();
+      final handle = await file.open();
+      try {
+        await finish(media.audio, [5, 6, 7]);
+        await finish(media.video, [1, 2, 3, 4]);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(
+          entry.isCompleted,
+          isFalse,
+          reason: 'completion must wait for the persisted snapshot',
+        );
+        expect(service.downloadList, isEmpty);
+        await _until(() => entry.status == DownloadStatus.failDownload);
+        expect(entry.isCompleted, isFalse);
+        expect(service.downloadList, isEmpty);
+        expect(await file.readAsString(), before);
+      } finally {
+        await handle.close();
+      }
+    },
+    skip: !Platform.isWindows,
   );
   test('truncated audio cannot certify a complete video', () async {
     await finish(media.video, [1, 2, 3, 4]);

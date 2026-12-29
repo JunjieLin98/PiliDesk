@@ -63,6 +63,7 @@ class DownloadService extends GetxService {
 
   DownloadManager? _downloadManager;
   DownloadManager? _audioDownloadManager;
+  BiliDownloadEntryInfo? _completingEntry;
 
   late Future<void> waitForInitialization;
 
@@ -106,17 +107,12 @@ class DownloadService extends GetxService {
     await for (final entryDir in pageDir.list()) {
       if (entryDir is Directory) {
         final entryDirPath = entryDir.path;
-        final entryFile = File(path.join(entryDirPath, _entryFile));
         try {
-          // Coordinate in-process readers with replacement on Windows.
-          final entryJson = await _entryJsonLock.synchronized<String?>(() {
-            if (!entryFile.existsSync()) return null;
-            return entryFile.readAsString();
-          });
+          final entryJson = await readEntryMetadata(entryDirPath);
           if (entryJson == null) continue;
           final entry =
               BiliDownloadEntryInfo.fromJson(
-                  jsonDecode(entryJson),
+                  entryJson,
                   entryDirPath,
                 )
                 ..pageDirPath = pageDir.path
@@ -692,7 +688,7 @@ class DownloadService extends GetxService {
           entry.ep
             ?..width = first.width
             ..height = first.height;
-          _updateBiliDownloadEntryJson(entry);
+          unawaited(_persistProgress(entry));
           break;
         default:
           break;
@@ -705,37 +701,65 @@ class DownloadService extends GetxService {
     }
   }
 
-  Future<void> _updateBiliDownloadEntryJson(BiliDownloadEntryInfo entry) {
+  /// Read a coherent persisted entry, sharing the writer lock in this service.
+  Future<Map<String, dynamic>?> readEntryMetadata(String entryDirPath) {
+    final file = File(path.join(entryDirPath, _entryFile));
+    return _entryJsonLock.synchronized(() async {
+      if (!file.existsSync()) return null;
+      return jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    });
+  }
+
+  Future<void> _updateBiliDownloadEntryJson(
+    BiliDownloadEntryInfo entry, {
+    bool certifyCompletion = false,
+  }) {
     final entryJsonFile = File(path.join(entry.entryDirPath, _entryFile));
-    return _writeEntryJson(entryJsonFile, entry);
+    return _writeEntryJson(
+      entryJsonFile,
+      entry,
+      certifyCompletion: certifyCompletion,
+    );
   }
 
   // The two media transfers and metadata refreshes can complete together.
   // Serialize writes separately from the download lock (which itself awaits
   // metadata writes), and replace only a fully written same-volume snapshot.
-  Future<void> _writeEntryJson(File destination, BiliDownloadEntryInfo entry) {
+  Future<void> _writeEntryJson(
+    File destination,
+    BiliDownloadEntryInfo entry, {
+    bool certifyCompletion = false,
+  }) {
     return _entryJsonLock.synchronized(() async {
       final staging = await destination.parent.createTemp('.pilidesk-entry-');
       try {
         final pending = File(path.join(staging.path, _entryFile));
-        await pending.writeAsString(jsonEncode(entry.toJson()), flush: true);
+        final snapshot = entry.toJson();
+        if (certifyCompletion) snapshot['is_completed'] = true;
+        await pending.writeAsString(jsonEncode(snapshot), flush: true);
         // Windows readers can temporarily hold the target without delete
         // sharing. Wait briefly for their handles to close; never delete the
         // existing record or fall back to a non-atomic copy to force a rename.
-        for (var attempt = 0; ; attempt++) {
+        final deadline = Stopwatch()..start();
+        var delayMillis = 10;
+        while (true) {
           try {
             await pending.rename(destination.path);
+            // Publish completion while the lock is still held, only after the
+            // certified record has replaced the previous complete snapshot.
+            if (certifyCompletion) entry.isCompleted = true;
             break;
           } on FileSystemException catch (error) {
             final code = error.osError?.errorCode;
             if (!Platform.isWindows ||
                 (code != 5 && code != 32 && code != 33) ||
-                attempt >= 11) {
+                deadline.elapsed >= const Duration(seconds: 1)) {
               rethrow;
             }
             await Future<void>.delayed(
-              Duration(milliseconds: 5 * (attempt + 1)),
+              Duration(milliseconds: delayMillis),
             );
+            if (delayMillis < 80) delayMillis *= 2;
           }
         }
       } finally {
@@ -744,10 +768,20 @@ class DownloadService extends GetxService {
     });
   }
 
+  // Progress is best-effort; only the awaited completion snapshot may certify
+  // a complete download. A transient disk/access failure must not be unhandled.
+  Future<void> _persistProgress(BiliDownloadEntryInfo entry) async {
+    try {
+      await _updateBiliDownloadEntryJson(entry);
+    } on FileSystemException catch (error, stack) {
+      if (kDebugMode) debugPrint('$error\n$stack');
+    }
+  }
+
   void _onReceive(int progress, int total) {
     if (curDownload.value case final entry?) {
       if (progress == 0 && total != 0) {
-        _updateBiliDownloadEntryJson(entry..totalBytes = total);
+        unawaited(_persistProgress(entry..totalBytes = total));
       }
       entry
         ..downloadedBytes = progress
@@ -767,14 +801,14 @@ class DownloadService extends GetxService {
       DownloadStatus.failDownload => DownloadStatus.failDownloadAudio,
       _ => _downloadManager?.status ?? DownloadStatus.pause,
     };
-    _updateCurStatus(status);
+    if (status != DownloadStatus.completed) _updateCurStatus(status);
 
     if (curDownload.value case final curEntryInfo?) {
       curEntryInfo.downloadedBytes = curEntryInfo.totalBytes;
       if (status == DownloadStatus.completed) {
         _completeDownload();
       } else {
-        _updateBiliDownloadEntryJson(curEntryInfo);
+        unawaited(_persistProgress(curEntryInfo));
       }
     }
   }
@@ -796,13 +830,26 @@ class DownloadService extends GetxService {
 
   Future<void> _completeDownload() async {
     final entry = curDownload.value;
-    if (entry == null) {
+    if (entry == null ||
+        entry.isCompleted ||
+        identical(_completingEntry, entry)) {
       return;
     }
-    entry
-      ..downloadedBytes = entry.totalBytes
-      ..isCompleted = true;
-    await _updateBiliDownloadEntryJson(entry);
+    _completingEntry = entry;
+    entry.downloadedBytes = entry.totalBytes;
+    try {
+      await _updateBiliDownloadEntryJson(entry, certifyCompletion: true);
+    } on FileSystemException catch (error, stack) {
+      if (identical(curDownload.value, entry)) {
+        _updateCurStatus(DownloadStatus.failDownload);
+      }
+      if (kDebugMode) debugPrint('$error\n$stack');
+      return;
+    } finally {
+      if (identical(_completingEntry, entry)) _completingEntry = null;
+    }
+    if (!identical(curDownload.value, entry)) return;
+    entry.status = DownloadStatus.completed;
     waitDownloadQueue.remove(entry);
     downloadList.insert(0, entry);
     flagNotifier.refresh();
