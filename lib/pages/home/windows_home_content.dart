@@ -110,9 +110,8 @@ class _WindowsHomeContentState extends State<WindowsHomeContent> {
     _result = ResumeLoader(
       isAllowed: allowed,
       history: () async {
-        if (Get.isRegistered<HistoryController>(tag: 'all')) {
-          final c = Get.find<HistoryController>(tag: 'all');
-          if (c.account != account || c.baseCtr.pauseStatus.value) return [];
+        if (HistoryController.activeRootFor(account) case final c?) {
+          if (c.baseCtr.pauseStatus.value) return [];
           return c.loadingState.value.dataOrNull ?? [];
         }
         // Do not read any history when the service reports a pause or

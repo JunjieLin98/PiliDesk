@@ -18,9 +18,23 @@ import 'package:material_ui/material_ui.dart';
 class HistoryController
     extends MultiSelectController<HistoryData, HistoryItemModel>
     with GetSingleTickerProviderStateMixin {
-  HistoryController(this.type);
+  HistoryController(this.type, {HistoryBaseController? sharedBase})
+    : baseCtr = sharedBase ?? HistoryBaseController(),
+      _ownsBase = sharedBase == null;
 
-  late final baseCtr = Get.put(HistoryBaseController());
+  final HistoryBaseController baseCtr;
+  final bool _ownsBase;
+  static final List<HistoryController> _activeRoots = [];
+
+  static HistoryController? activeRootFor(Account account) {
+    for (final root in _activeRoots.reversed) {
+      if (!root.isClosed && identical(root.account, account)) return root;
+    }
+    // Compatibility for independently created history controllers.
+    if (!Get.isRegistered<HistoryController>(tag: 'all')) return null;
+    final root = Get.find<HistoryController>(tag: 'all');
+    return !root.isClosed && identical(root.account, account) ? root : null;
+  }
 
   Account get account => baseCtr.account;
 
@@ -43,6 +57,7 @@ class HistoryController
   @override
   void onInit() {
     super.onInit();
+    if (_ownsBase) baseCtr.onStart();
     historyStatus();
     queryData();
   }
@@ -86,10 +101,13 @@ class HistoryController
   // 观看历史暂停状态
   Future<void> historyStatus() async {
     final res = await UserHttp.historyStatus(account: account);
+    if (isClosed || baseCtr.isClosed || !requestScopeValid) return;
     if (res case Success(:final response)) {
       if (response) Accounts.clearRecentPlayback();
       baseCtr.pauseStatus.value = response;
-      GStorage.localCache.put(LocalCacheKey.historyPause, response);
+      if (GStorage.localCache.get(LocalCacheKey.historyPause) != response) {
+        GStorage.localCache.put(LocalCacheKey.historyPause, response);
+      }
     } else {
       res.toast();
     }
@@ -156,6 +174,7 @@ class HistoryController
   @override
   void onClose() {
     tabController?.dispose();
+    if (_ownsBase) baseCtr.onDelete();
     super.onClose();
   }
 
@@ -163,5 +182,55 @@ class HistoryController
   Future<void> onReload() {
     scrollController.jumpToTop();
     return super.onReload();
+  }
+}
+
+/// A history surface owns its base state and every mounted category. A child
+/// tab must never delete another tab's shared state or a different route.
+class HistoryRouteScope {
+  HistoryRouteScope() {
+    base.onStart();
+  }
+  static int _nextId = 0;
+  final int _id = ++_nextId;
+  final base = HistoryBaseController();
+  final Map<String?, HistoryController> _controllers = {};
+  bool _closed = false;
+  String _tag(String? type) => 'history_${_id}_${type ?? "root"}';
+
+  HistoryController mount(String? type) {
+    if (_closed) throw StateError('History route already closed');
+    final controller = Get.put(
+      HistoryController(type, sharedBase: base),
+      tag: _tag(type),
+    );
+    _controllers[type] = controller;
+    if (type == null && !HistoryController._activeRoots.contains(controller)) {
+      HistoryController._activeRoots.add(controller);
+    }
+    return controller;
+  }
+
+  HistoryController? find(String? type) => _controllers[type];
+
+  void release(String? type, HistoryController controller) {
+    if (!identical(_controllers[type], controller)) return;
+    _controllers.remove(type);
+    HistoryController._activeRoots.remove(controller);
+    final tag = _tag(type);
+    if (Get.isRegistered<HistoryController>(tag: tag) &&
+        identical(Get.find<HistoryController>(tag: tag), controller)) {
+      Get.delete<HistoryController>(tag: tag);
+    }
+    if (!controller.isClosed) controller.onDelete();
+  }
+
+  void dispose() {
+    if (_closed) return;
+    _closed = true;
+    for (final entry in _controllers.entries.toList()) {
+      release(entry.key, entry.value);
+    }
+    base.onDelete();
   }
 }

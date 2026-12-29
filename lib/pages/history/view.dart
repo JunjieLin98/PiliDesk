@@ -18,7 +18,6 @@ import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/models_new/history/list.dart';
 import 'package:PiliPlus/pages/common/desktop_refresh.dart';
-import 'package:PiliPlus/pages/history/base_controller.dart';
 import 'package:PiliPlus/pages/history/controller.dart';
 import 'package:PiliPlus/pages/history/widgets/item.dart';
 import 'package:PiliPlus/utils/extension/scroll_controller_ext.dart';
@@ -27,9 +26,11 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 class HistoryPage extends StatefulWidget {
-  const HistoryPage({super.key, this.type});
+  const HistoryPage({super.key, this.type}) : _scope = null;
+  const HistoryPage._child(this._scope, {super.key, required this.type});
 
   final String? type;
+  final HistoryRouteScope? _scope;
 
   @override
   State<HistoryPage> createState() => _HistoryPageState();
@@ -38,23 +39,21 @@ class HistoryPage extends StatefulWidget {
 class _HistoryPageState extends State<HistoryPage>
     with AutomaticKeepAliveClientMixin, GridMixin {
   late final HistoryController _historyController;
+  late final HistoryRouteScope _scope;
 
   @override
   void initState() {
     super.initState();
-    _historyController = Get.put(
-      HistoryController(widget.type),
-      tag: widget.type ?? 'all',
-    );
+    _scope = widget._scope ?? HistoryRouteScope();
+    _historyController = _scope.mount(widget.type);
   }
 
   HistoryController currCtr([int? index]) {
     try {
       index ??= _historyController.tabController!.index;
       if (index != 0) {
-        return Get.find<HistoryController>(
-          tag: _historyController.tabs[index - 1].type,
-        );
+        return _scope.find(_historyController.tabs[index - 1].type) ??
+            _historyController;
       }
     } catch (_) {}
     return _historyController;
@@ -62,7 +61,11 @@ class _HistoryPageState extends State<HistoryPage>
 
   @override
   void dispose() {
-    Get.delete<HistoryBaseController>();
+    if (widget._scope == null) {
+      _scope.dispose();
+    } else {
+      _scope.release(widget.type, _historyController);
+    }
     super.dispose();
   }
 
@@ -149,7 +152,11 @@ class _HistoryPageState extends State<HistoryPage>
                       [
                         KeepAliveWrapper(child: child),
                         ...tabs.map(
-                          (item) => HistoryPage(type: item.type),
+                          (item) => HistoryPage._child(
+                            _scope,
+                            key: ValueKey(item.type),
+                            type: item.type,
+                          ),
                         ),
                       ],
                     ),
@@ -189,11 +196,8 @@ class _HistoryPageState extends State<HistoryPage>
                 if (_historyController.tabController != null) {
                   for (final item in _historyController.tabs) {
                     try {
-                      Get.find<HistoryController>(
-                        tag: item.type,
-                      ).loadingState.value = const Success(
-                        null,
-                      );
+                      _scope.find(item.type)?.loadingState.value =
+                          const Success(null);
                     } catch (_) {}
                   }
                 }

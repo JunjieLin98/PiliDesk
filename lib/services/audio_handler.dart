@@ -184,7 +184,13 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
     //   debugPrint(newMediaItem.title);
     //   debugPrint(StackTrace.current.toString());
     // }
-    if (!mediaItem.isClosed) mediaItem.add(newMediaItem);
+    if (!mediaItem.isClosed) {
+      if (mediaItem.value?.id != newMediaItem.id) {
+        _lastPos = null;
+        _lastConfig = null;
+      }
+      mediaItem.add(newMediaItem);
+    }
   }
 
   Duration? _lastPos;
@@ -204,14 +210,11 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
     if (onPlay != null && debugLabel == 'onVideoPaused') return;
 
     final newConfig = (status, isBuffering, isLive, speed);
-    if (_lastConfig == newConfig) {
-      if (_lastPos != null) {
-        final pos = position.inSeconds;
-        final lastPos = _lastPos!.inSeconds;
-        _lastPos = position;
-        if (pos == lastPos && pos != 0) return;
-      }
+    final pos = position.inSeconds;
+    if (_lastConfig == newConfig && _lastPos?.inSeconds == pos && pos != 0) {
+      return;
     }
+    _lastPos = position;
     _lastConfig = newConfig;
 
     final AudioProcessingState processingState;
@@ -224,7 +227,7 @@ class VideoPlayerServiceHandler extends BaseAudioHandler with SeekHandler {
         playing = true;
         processingState = isBuffering ? .buffering : .ready;
       case .paused:
-        playing = isBuffering;
+        playing = false;
         processingState = isBuffering ? .buffering : .ready;
     }
     _updateState(
