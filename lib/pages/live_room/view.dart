@@ -32,6 +32,7 @@ import 'package:PiliPlus/pages/live_room/widgets/live_player_layout.dart';
 import 'package:PiliPlus/pages/live_room/widgets/live_room_layout.dart';
 import 'package:PiliPlus/pages/video/widgets/player_focus.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
 import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
@@ -165,7 +166,8 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     plPlayerController.danmakuController = liveController.danmakuController;
     _setPlayCallBack();
     liveController.startService(startDM: false);
-    if (resumeExisting && plPlayerController.playerStatus.isPlaying &&
+    if (resumeExisting &&
+        plPlayerController.playerStatus.isPlaying &&
         plPlayerController.cid == null) {
       liveController
         ..danmakuController?.resume()
@@ -218,7 +220,9 @@ class _LiveRoomPageState extends State<LiveRoomPage>
     if (Platform.isAndroid && !plPlayerController.setSystemBrightness) {
       ScreenBrightnessPlatform.instance.resetApplicationScreenBrightness();
     }
-    if (PlPlayerController.playOwner == _playOwner) PlPlayerController.setPlayCallBack(null);
+    if (PlPlayerController.playOwner == _playOwner) {
+      PlPlayerController.setPlayCallBack(null);
+    }
     liveController.leavePlayback();
     plPlayerController
       ..removeStatusLister(playerListener)
@@ -266,9 +270,12 @@ class _LiveRoomPageState extends State<LiveRoomPage>
   }
 
   Widget _playerBuilder(Alignment alignment, bool needDm, bool isPipMode) {
-    if (liveController.isLoaded.value && plPlayerController.isLive) {
+    final canMount = liveController.canMountLivePlayer;
+    final videoController = plPlayerController.videoController;
+    if (canMount && videoController != null) {
       final roomInfoH5 = liveController.roomInfoH5.value;
       return PLVideoPlayer(
+        key: ObjectKey(videoController),
         alignment: alignment,
         plPlayerController: plPlayerController,
         toolbarAnimCtr: toolbarAnimCtr,
@@ -303,6 +310,20 @@ class _LiveRoomPageState extends State<LiveRoomPage>
                 ),
               ),
       );
+    }
+    if (liveController.ownsPlayback && plPlayerController.isLive) {
+      if (plPlayerController.dataStatus.error) {
+        return Center(
+          child: TextButton.icon(
+            onPressed: liveController.queryLiveUrl,
+            icon: const Icon(Icons.refresh),
+            label: const Text('重新加载'),
+          ),
+        );
+      }
+      if (plPlayerController.dataStatus.loading) {
+        return const Center(child: CircularProgressIndicator());
+      }
     }
     return const SizedBox.shrink();
   }

@@ -19,6 +19,7 @@ import 'package:PiliPlus/models_new/live/live_info_by_user/medal.dart';
 import 'package:PiliPlus/models_new/live/live_medal_wall/uinfo_medal.dart';
 import 'package:PiliPlus/models_new/live/live_room_info_h5/data.dart';
 import 'package:PiliPlus/models_new/live/live_room_play_info/codec.dart';
+import 'package:PiliPlus/models_new/live/live_room_play_info/data.dart';
 import 'package:PiliPlus/models_new/live/live_room_play_info/stream.dart';
 import 'package:PiliPlus/models_new/live/live_superchat/item.dart';
 import 'package:PiliPlus/models_new/live/live_trace/data.dart';
@@ -28,6 +29,7 @@ import 'package:PiliPlus/pages/fans_medal/controller.dart';
 import 'package:PiliPlus/pages/live_room/controller_mixin/dm_request_epoch.dart';
 import 'package:PiliPlus/pages/live_room/send_danmaku/view.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/models/data_status.dart';
 import 'package:PiliPlus/plugin/pl_player/playback_session.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
@@ -99,6 +101,17 @@ class LiveRoomController extends GetxController
 
   late PlaybackSession _session;
   bool get ownsPlayback => !isClosed && _session.active;
+  bool get canMountLivePlayer {
+    final loaded = isLoaded.value;
+    final status = plPlayerController.dataStatus.value;
+    return loaded &&
+        status == DataStatus.loaded &&
+        ownsPlayback &&
+        plPlayerController.isLive &&
+        plPlayerController.sourceReady &&
+        plPlayerController.videoController != null;
+  }
+
   void activatePlayback() {
     if (!isClosed) {
       _session = plPlayerController.claimPlayback(onRelease: _stopSizeSub);
@@ -138,16 +151,28 @@ class LiveRoomController extends GetxController
     if (!ownsPlayback || videoUrl == null) {
       return null;
     }
-    return plPlayerController.setDataSource(
+    final session = _session;
+    final opening = plPlayerController.setDataSource(
       NetworkSource(videoSource: videoUrl!, audioSource: null),
-      session: _session,
+      session: session,
       isLive: true,
       autoplay: autoplay,
       isVertical: isVertical.value,
       autoFullScreenFlag: autoFullScreenFlag,
     );
+    final source = session.source;
+    return opening.then((_) {
+      if (!isClosed && session.active && identical(session.source, source)) {
+        isLoaded.value = plPlayerController.sourceReady;
+      }
+    });
   }
 
+  Future<LoadingState<RoomPlayInfoData>> fetchLiveRoomInfo({
+    required int roomId,
+    required int qn,
+    required bool onlyAudio,
+  }) => LiveHttp.liveRoomInfo(roomId: roomId, qn: qn, onlyAudio: onlyAudio);
   Future<void> queryLiveUrl({bool autoFullScreenFlag = false}) async {
     if (!ownsPlayback) return;
     final session = _session;
@@ -159,7 +184,7 @@ class LiveRoomController extends GetxController
         wifi ? Pref.liveQuality : Pref.liveQualityCellular,
       );
     }
-    final res = await LiveHttp.liveRoomInfo(
+    final res = await fetchLiveRoomInfo(
       roomId: roomId,
       qn: currentQn.value!.code,
       onlyAudio: plPlayerController.onlyPlayAudio.value,
@@ -200,7 +225,9 @@ class LiveRoomController extends GetxController
         ),
         if (!isLoaded.value && isMainLogin) _fetchBlockRules(),
       ]);
-      if (session.selected(selection)) isLoaded.value = true;
+      if (session.selected(selection)) {
+        isLoaded.value = plPlayerController.sourceReady;
+      }
     } else {
       _showDialog(res.toString());
     }
