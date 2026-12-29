@@ -151,9 +151,7 @@ dependencies:
   permission_handler_apple: ^9.4.7
   permission_handler_platform_interface: ^4.4.0
   piliplus_share:
-    git:
-      url: https://github.com/bggRGjQaUbCoE/piliplus_share.git
-      ref: main
+    path: packages/pilidesk_compat
   pretty_qr_code: ^3.3.0
   protobuf: ^6.0.0
   re_highlight: ^0.0.3
@@ -183,6 +181,9 @@ dependencies:
   window_manager: ^0.7.2
 
 dependency_overrides:
+  # Keep every transitive consumer on the same locally licensed source.
+  piliplus_share:
+    path: packages/pilidesk_compat
   flutter_inappwebview_android:
     git:
       url: https://github.com/bggRGjQaUbCoE/flutter_inappwebview.git

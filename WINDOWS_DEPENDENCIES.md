@@ -4,7 +4,7 @@
 
 ## R5 运行库
 
-以包内 `WINDOWS_NATIVE.json` 及 `PILIDESK_BUILD.json` 为准。使用 mpv 0.42.0、FFmpeg 8.1.4（含 alimiter）和 ANGLE d9fc4a37。19 个媒体 DLL 已在独立目录按输入锁重建并逐字节比对。生成的 Flutter 插件中间件仍会引入旧版库。项目入口移出旧 Vulkan 和 SwiftShader，替换媒体 DLL 并核验 39 个 PE 文件清单、19 个摘要、Flutter 和 WebView2 运行时摘要及 Microsoft 可再发行组件。跳过该步骤或使用未合格旧库的目录不能打包。
+以包内 `WINDOWS_NATIVE.json` 及 `PILIDESK_BUILD.json` 为准。使用 mpv 0.42.0、FFmpeg 8.1.4（含 alimiter）和 ANGLE d9fc4a37。19 个媒体 DLL 已在独立目录按输入锁重建并逐字节比对。生成的 Flutter 插件中间件仍会引入旧版库。项目入口移出旧 Vulkan 和 SwiftShader，替换媒体 DLL 并核验 35 个应用 PE 文件清单和 4 个外部系统运行库、19 个摘要、Flutter 和 WebView2 运行时摘要及 Microsoft 可再发行组件。跳过该步骤或使用未合格旧库的目录不能打包。
 
 `native-notices/` 保存 61 项原生材料，`app-notices/` 含 11 项应用组件许可和索引。另附同名版本的 `_native-source.zip`，包含源码缓存、输入和输出锁、八份 recipe3 脚本、replay3.py、676 项重链接输入和说明。重建时按 README.txt 补齐锁内未打入缓存的工具等 12 项输入，再依次验证和构建。应用完整源码须与最终标签一同提供。
 
@@ -64,3 +64,7 @@ Flutter 中间输出可能含旧版 mpv `43b14a4`、旧版 `ANGLE.7z` 提供的�
 ## 字体与图标
 
 徽章数字使用 Flutter 3.50.4 随附的 Roboto Bold 2.137（Google，Apache-2.0）。三处徽章共用固定数字样式。操作图标取自同一 SDK 的 Material Icons，发行构建按需要保留字形。原文件归属、摘要、许可正文及项目使用说明见 [assets/typography/NOTICE.txt](assets/typography/NOTICE.txt)。安装包和便携包将这三份文本保存在 data/flutter_assets/assets/typography/ 中。请保留字体及图标的单独许可。
+
+## 应用层兼容依赖
+
+`piliplus_share` 导入由仓库内 `packages/pilidesk_compat` 本地源码提供。构建锁文件及覆盖均禁止从原 Git 仓库取得该依赖。独立实现遵循 GPL-3.0；刷新物理混入来自确切历史 MIT 许可版本，完整来源和授权见 `packages/pilidesk_compat/NOTICE.md` 与 `NOTICE.md`。
