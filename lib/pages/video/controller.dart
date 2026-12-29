@@ -28,6 +28,7 @@ import 'package:PiliPlus/models/common/video/video_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
 import 'package:PiliPlus/models_new/history/recent_playback.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
+import 'package:PiliPlus/models_new/media_list/data.dart';
 import 'package:PiliPlus/models_new/media_list/media_list.dart';
 import 'package:PiliPlus/models_new/pgc/pgc_info_model/result.dart';
 import 'package:PiliPlus/models_new/video/video_detail/data.dart';
@@ -111,6 +112,13 @@ class VideoDetailController extends GetxController
   late bool isFileSource;
   late bool _mediaDesc = false;
   late final RxList<MediaListItemModel> mediaList = <MediaListItemModel>[].obs;
+  final RxBool watchLaterHasPrevious = false.obs;
+  final RxBool watchLaterLoading = false.obs;
+  bool _watchLaterInitialized = false;
+  bool _watchLaterForwardEnd = false;
+  int _watchLaterGeneration = 0;
+  bool? _watchLaterCommittedDesc;
+  late final Object _watchLaterOwner = Accounts.main;
   late String watchLaterTitle;
 
   /// tabs相关配置
@@ -448,10 +456,184 @@ class VideoDetailController extends GetxController
     );
   }
 
+  Object? _watchLaterKey(MediaListItemModel item) {
+    if (item.aid != null) return (item.aid, item.type);
+    return item.bvid;
+  }
+
+  List<MediaListItemModel> _watchLaterUnique(
+    Iterable<MediaListItemModel> incoming, {
+    Iterable<MediaListItemModel> existing = const [],
+  }) {
+    final keys = existing.map(_watchLaterKey).toSet();
+    return [
+      for (final item in incoming)
+        if (_watchLaterKey(item) case final key?)
+          if (keys.add(key)) item,
+    ];
+  }
+
+  bool get _watchLaterReachedTotal {
+    final count = args['count'];
+    return count is int && count > 0 && mediaList.length >= count;
+  }
+
+  Future<void> _getWatchLaterMediaList({
+    required bool isReverse,
+    required bool isLoadPrevious,
+  }) async {
+    if (isClosed || !identical(_watchLaterOwner, Accounts.main)) return;
+    if (!isReverse && watchLaterLoading.value) return;
+    if (!isReverse && _watchLaterInitialized) {
+      if (_watchLaterReachedTotal) {
+        watchLaterHasPrevious.value = false;
+        _watchLaterForwardEnd = true;
+        return;
+      }
+      if (isLoadPrevious && !watchLaterHasPrevious.value) return;
+      if (!isLoadPrevious && _watchLaterForwardEnd) return;
+    }
+    final generation = isReverse
+        ? ++_watchLaterGeneration
+        : _watchLaterGeneration;
+    final desc = _mediaDesc;
+    final initial = isReverse || !_watchLaterInitialized;
+    bool current() =>
+        !isClosed &&
+        generation == _watchLaterGeneration &&
+        identical(_watchLaterOwner, Accounts.main);
+
+    Future<LoadingState<MediaListData>> fetch({
+      Object? oid,
+      int? otype,
+      bool previous = false,
+      bool withCurrent = false,
+    }) => UserHttp.getMediaList(
+      type: args['mediaType'] ?? sourceType.mediaType,
+      bizId: args['mediaId'] ?? -1,
+      ps: 20,
+      direction: previous,
+      oid: oid,
+      otype: otype,
+      desc: desc,
+      sortField: args['sortField'] ?? 1,
+      withCurrent: withCurrent,
+    );
+
+    void restoreReverseOnFailure() {
+      if (isReverse && current()) {
+        _mediaDesc = _watchLaterCommittedDesc ?? !desc;
+      }
+    }
+
+    Future<void> prependPrevious() async {
+      final first = mediaList.firstOrNull;
+      if (first == null || first.aid == null) {
+        watchLaterHasPrevious.value = false;
+        return;
+      }
+      final previous = await fetch(
+        oid: first.aid,
+        otype: first.type,
+        previous: true,
+      );
+      if (!current()) return;
+      if (previous case Success(:final response)) {
+        // Preserve the server's list order and omit overlapping boundaries.
+        final rows = _watchLaterUnique(response.mediaList, existing: mediaList);
+        if (rows.isEmpty) {
+          watchLaterHasPrevious.value = false;
+        } else {
+          mediaList.insertAll(0, rows);
+        }
+      } else {
+        previous.toast();
+      }
+    }
+
+    watchLaterLoading.value = true;
+    try {
+      if (initial) {
+        final anchor = !isReverse && args['isContinuePlaying'] == true
+            ? args['oid']
+            : null;
+        final res = await fetch(oid: anchor, withCurrent: anchor != null);
+        if (!current()) return;
+        if (res case Success(:final response)) {
+          final rows = _watchLaterUnique(response.mediaList);
+          _watchLaterInitialized = true;
+          _watchLaterCommittedDesc = desc;
+          _watchLaterForwardEnd = rows.isEmpty;
+          watchLaterHasPrevious.value = anchor != null && rows.isNotEmpty;
+          mediaList.assignAll(rows);
+          if (isReverse) {
+            // Explicitly changing the playback order retains upstream behavior.
+            for (final item in mediaList) {
+              if (item.cid != null) {
+                try {
+                  ugcIntroCtr.onChangeEpisode(item);
+                } catch (_) {}
+                break;
+              }
+            }
+          } else if (watchLaterHasPrevious.value) {
+            // Initial continuation includes the earlier page automatically.
+            await prependPrevious();
+          }
+        } else {
+          restoreReverseOnFailure();
+          res.toast();
+        }
+      } else if (isLoadPrevious) {
+        await prependPrevious();
+      } else {
+        final last = mediaList.lastOrNull;
+        if (last == null || last.aid == null) {
+          _watchLaterForwardEnd = true;
+          return;
+        }
+        final res = await fetch(oid: last.aid, otype: last.type);
+        if (!current()) return;
+        if (res case Success(:final response)) {
+          final rows = _watchLaterUnique(
+            response.mediaList,
+            existing: mediaList,
+          );
+          if (rows.isEmpty) {
+            _watchLaterForwardEnd = true;
+          } else {
+            mediaList.addAll(rows);
+          }
+        } else {
+          res.toast();
+        }
+      }
+    } catch (_) {
+      if (current()) {
+        restoreReverseOnFailure();
+        SmartDialog.showToast('播放列表加载失败，请重试');
+      }
+    } finally {
+      if (current()) {
+        if (_watchLaterReachedTotal) {
+          watchLaterHasPrevious.value = false;
+          _watchLaterForwardEnd = true;
+        }
+        watchLaterLoading.value = false;
+      }
+    }
+  }
+
   Future<void> getMediaList({
     bool isReverse = false,
     bool isLoadPrevious = false,
   }) async {
+    if (sourceType == SourceType.watchLater) {
+      return _getWatchLaterMediaList(
+        isReverse: isReverse,
+        isLoadPrevious: isLoadPrevious,
+      );
+    }
     final count = args['count'];
     if (!isReverse && count != null && mediaList.length >= count) {
       return;
@@ -517,15 +699,27 @@ class VideoDetailController extends GetxController
         },
         panelTitle: watchLaterTitle,
         bvid: bvid,
-        count: args['count'],
+        count:
+            sourceType == SourceType.watchLater &&
+                (args['count'] is! int || args['count'] <= 0)
+            ? null
+            : args['count'],
         loadMoreMedia: getMediaList,
         desc: _mediaDesc,
         onReverse: () {
           _mediaDesc = !_mediaDesc;
           getMediaList(isReverse: true);
         },
-        loadPrevious: args['isContinuePlaying'] == true
+        loadPrevious:
+            sourceType == SourceType.watchLater ||
+                args['isContinuePlaying'] == true
             ? () => getMediaList(isLoadPrevious: true)
+            : null,
+        hasPrevious: sourceType == SourceType.watchLater
+            ? watchLaterHasPrevious
+            : null,
+        loadingPrevious: sourceType == SourceType.watchLater
+            ? watchLaterLoading
             : null,
         onDelete:
             sourceType == SourceType.watchLater ||
@@ -533,8 +727,18 @@ class VideoDetailController extends GetxController
             ? (item, index) async {
                 if (sourceType == SourceType.watchLater) {
                   final res = await UserHttp.toViewDel(aids: item.aid!);
-                  if (res.isSuccess) {
-                    mediaList.removeAt(index);
+                  if (res.isSuccess &&
+                      !isClosed &&
+                      identical(_watchLaterOwner, Accounts.main)) {
+                    final key = _watchLaterKey(item);
+                    final currentIndex = mediaList.indexWhere(
+                      (row) => key != null && _watchLaterKey(row) == key,
+                    );
+                    if (currentIndex != -1) {
+                      mediaList.removeAt(currentIndex);
+                      final count = args['count'];
+                      if (count is int && count > 0) args['count'] = count - 1;
+                    }
                   }
                 } else {
                   final res = await FavHttp.favVideo(

@@ -33,6 +33,8 @@ class MediaListPanel extends CommonSlidePage {
     required this.desc,
     required this.onReverse,
     required this.loadPrevious,
+    this.hasPrevious,
+    this.loadingPrevious,
     this.onDelete,
   });
 
@@ -45,6 +47,8 @@ class MediaListPanel extends CommonSlidePage {
   final bool desc;
   final VoidCallback onReverse;
   final RefreshCallback? loadPrevious;
+  final RxBool? hasPrevious;
+  final RxBool? loadingPrevious;
   final void Function(MediaListItemModel item, int index)? onDelete;
 
   @override
@@ -60,6 +64,20 @@ class _MediaListPanelState extends State<MediaListPanel>
   @override
   int get itemCount => widget.mediaList.length;
 
+  Worker? _listWorker;
+  bool _loadMoreScheduled = false;
+
+  void _scheduleLoadMore() {
+    if (_loadMoreScheduled) return;
+    _loadMoreScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadMoreScheduled = false;
+      if (mounted) widget.loadMoreMedia();
+    });
+  }
+
+  MediaListItemModel? _oldFirst;
+
   @override
   void initState() {
     super.initState();
@@ -71,10 +89,34 @@ class _MediaListPanelState extends State<MediaListPanel>
     if (itemIndex > 0) {
       WidgetsBinding.instance.addPostFrameCallback(jumpToCurrent);
     }
+    if (widget.hasPrevious != null) {
+      _oldFirst = widget.mediaList.firstOrNull;
+      _listWorker = ever(widget.mediaList, (_) {
+        final oldFirst = _oldFirst;
+        _oldFirst = widget.mediaList.firstOrNull;
+        if (oldFirst == null || !scrollController.hasClients) return;
+        final prependCount = widget.mediaList.indexWhere(
+          (item) => identical(item, oldFirst),
+        );
+        if (prependCount <= 0) return;
+        // Keep the visible item in place as an earlier page is inserted.
+        final offset = scrollController.offset + prependCount * 112;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !scrollController.hasClients) return;
+          scrollController.jumpTo(
+            offset.clamp(
+              scrollController.position.minScrollExtent,
+              scrollController.position.maxScrollExtent,
+            ),
+          );
+        });
+      });
+    }
   }
 
   @override
   void dispose() {
+    _listWorker?.dispose();
     scrollController.dispose();
     super.dispose();
   }
@@ -124,6 +166,17 @@ class _MediaListPanelState extends State<MediaListPanel>
               ],
             ),
           ),
+          if (widget.hasPrevious case final hasPrevious?)
+            Obx(() {
+              if (!hasPrevious.value) return const SizedBox.shrink();
+              final loading = widget.loadingPrevious?.value ?? false;
+              return TextButton.icon(
+                key: const ValueKey('playlist-load-earlier'),
+                onPressed: loading ? null : widget.loadPrevious,
+                icon: const Icon(Icons.keyboard_arrow_up),
+                label: Text(loading ? '正在加载更早视频' : '加载更早视频'),
+              );
+            }),
           Expanded(child: enableSlide ? slideList() : buildList()),
         ],
       ),
@@ -156,7 +209,7 @@ class _MediaListPanelState extends State<MediaListPanel>
                 if (index == widget.mediaList.length - 1 &&
                     (widget.count == null ||
                         widget.mediaList.length < widget.count!)) {
-                  widget.loadMoreMedia();
+                  _scheduleLoadMore();
                 }
                 final item = widget.mediaList[index];
                 final isCurr = item.bvid == widget.bvid;

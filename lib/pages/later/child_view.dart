@@ -92,7 +92,7 @@ class _LaterViewChildPageState extends State<LaterViewChildPage>
                               'favTitle': '稍后再看',
                               'mediaId': _laterController.mid,
                               'desc': _laterController.asc.value,
-                              'isContinuePlaying': index != 0,
+                              'isContinuePlaying': true,
                             }
                           : const {'viewLater': true},
                     ),
