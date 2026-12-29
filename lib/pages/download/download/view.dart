@@ -19,10 +19,8 @@ import 'package:PiliPlus/pages/download/download/widgets/season.dart';
 import 'package:PiliPlus/pages/download/download_action_mixin.dart';
 import 'package:PiliPlus/pages/download/search/view.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
-import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/grid.dart';
 import 'package:collection/collection.dart';
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart'
     hide SliverGridDelegateWithMaxCrossAxisExtent;
@@ -54,53 +52,15 @@ class _DownloadPageState extends State<DownloadPage>
   @override
   Future<bool> onUpdate(
     Future<bool> Function(BiliDownloadEntryInfo e) toElement,
-  ) async {
-    if (checkUpdateCount(_controller.checkedCount)) return false;
-
-    bool dismiss = false;
-    SmartDialog.showLoading(
-      onDismiss: () {
-        dismiss = true;
-        _controller.handleSelect();
-      },
-    );
-
-    bool isSuccess = true;
-    for (final chunk in _controller.allChecked.mapChunked(
-      kUpdateConcurrency,
-      (season) async {
-        bool isSuccess = true;
-        for (final chunk in season.pages.mapChunked(
-          kUpdateConcurrency,
-          (page) async {
-            bool isSuccess = true;
-            for (final chunk in page.entries.mapChunked(
-              kUpdateConcurrency,
-              toElement,
-            )) {
-              final res = await Future.wait(chunk);
-              if (res.any((e) => !e)) isSuccess = false;
-              if (dismiss) break;
-            }
-            return isSuccess;
-          },
-        )) {
-          final res = await Future.wait(chunk);
-          if (res.any((e) => !e)) isSuccess = false;
-          if (dismiss) break;
-        }
-        return isSuccess;
-      },
-    )) {
-      final res = await Future.wait(chunk);
-      if (res.any((e) => !e)) isSuccess = false;
-      if (dismiss) break;
-    }
-
-    toastUpdateResult(dismiss, isSuccess);
-
-    return isSuccess;
-  }
+  ) => updateEntries(
+    _controller.allChecked
+        .expand((season) => season.pages)
+        .expand((page) => page.entries),
+    toElement,
+    endSelection: () {
+      if (!_controller.isClosed) _controller.handleSelect();
+    },
+  );
 
   Future<void> _updateSeasonDm(DownloadSeasonInfo seasonInfo) => _updateSeason(
     seasonInfo,
@@ -125,42 +85,10 @@ class _DownloadPageState extends State<DownloadPage>
   Future<bool> _updateSeason(
     DownloadSeasonInfo seasonInfo,
     Future<bool> Function(BiliDownloadEntryInfo e) toElement,
-  ) async {
-    if (checkUpdateCount(
-      seasonInfo.pages.fold(0, (a, b) => a + b.entries.length),
-    )) {
-      return false;
-    }
-
-    bool dismiss = false;
-    SmartDialog.showLoading(onDismiss: () => dismiss = true);
-
-    bool isSuccess = true;
-
-    for (final chunk in seasonInfo.pages.mapChunked(
-      kUpdateConcurrency,
-      (page) async {
-        bool isSuccess = true;
-        for (final chunk in page.entries.mapChunked(
-          kUpdateConcurrency,
-          toElement,
-        )) {
-          final res = await Future.wait(chunk);
-          if (res.any((e) => !e)) isSuccess = false;
-          if (dismiss) break;
-        }
-        return isSuccess;
-      },
-    )) {
-      final res = await Future.wait(chunk);
-      if (res.any((e) => !e)) isSuccess = false;
-      if (dismiss) break;
-    }
-
-    toastUpdateResult(dismiss, isSuccess);
-
-    return isSuccess;
-  }
+  ) => updateEntries(
+    seasonInfo.pages.expand((page) => page.entries),
+    toElement,
+  );
 
   @override
   Widget build(BuildContext context) {

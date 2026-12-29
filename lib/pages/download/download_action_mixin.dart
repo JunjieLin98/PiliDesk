@@ -1,8 +1,10 @@
+import 'dart:async';
+
+import 'package:PiliPlus/common/widgets/custom_toast.dart' show LoadingWidget;
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/download/download_info.dart';
 import 'package:PiliPlus/pages/common/multi_select/base.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
-import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:material_ui/material_ui.dart';
@@ -21,47 +23,18 @@ bool checkUpdateCount(int count) {
   return false;
 }
 
-void toastUpdateResult(bool dismiss, bool isSuccess) {
-  if (dismiss) {
-    SmartDialog.showToast('已取消');
-  } else if (isSuccess) {
-    SmartDialog.showToast('更新成功');
-  } else {
-    SmartDialog.showToast('更新失败');
-  }
-  SmartDialog.dismiss();
-}
+int _nextUpdateDialog = 0;
 
 mixin CommonDownloadActionMixin<T extends StatefulWidget>
     on BaseDownloadActionMixin<T, BiliDownloadEntryInfo> {
   @override
   Future<bool> onUpdate(
     Future<bool> Function(BiliDownloadEntryInfo e) toElement,
-  ) async {
-    if (checkUpdateCount(multiSelectCtr.checkedCount)) return false;
-
-    bool dismiss = false;
-    SmartDialog.showLoading(
-      onDismiss: () {
-        dismiss = true;
-        multiSelectCtr.handleSelect();
-      },
-    );
-
-    bool isSuccess = true;
-    for (final chunk in multiSelectCtr.allChecked.mapChunked(
-      kUpdateConcurrency,
-      toElement,
-    )) {
-      final res = await Future.wait(chunk);
-      if (res.any((e) => !e)) isSuccess = false;
-      if (dismiss) break;
-    }
-
-    toastUpdateResult(dismiss, isSuccess);
-
-    return isSuccess;
-  }
+  ) => updateEntries(
+    multiSelectCtr.allChecked,
+    toElement,
+    endSelection: multiSelectCtr.handleSelect,
+  );
 }
 
 mixin BaseDownloadActionMixin<
@@ -101,25 +74,96 @@ mixin BaseDownloadActionMixin<
   Future<bool> updatePage(
     DownloadPageInfo pageInfo,
     Future<bool> Function(BiliDownloadEntryInfo e) toElement,
-  ) async {
-    if (checkUpdateCount(pageInfo.entries.length)) return false;
+  ) => updateEntries(pageInfo.entries, toElement);
 
-    bool dismiss = false;
-    SmartDialog.showLoading(onDismiss: () => dismiss = true);
+  String? _updateTag;
+  bool _updatesClosed = false;
 
-    bool isSuccess = true;
-    for (final chunk in pageInfo.entries.mapChunked(
-      kUpdateConcurrency,
-      toElement,
-    )) {
-      final res = await Future.wait(chunk);
-      if (res.any((e) => !e)) isSuccess = false;
-      if (dismiss) break;
+  @override
+  void dispose() {
+    _updatesClosed = true;
+    final tag = _updateTag;
+    if (tag != null) unawaited(SmartDialog.dismiss(tag: tag));
+    super.dispose();
+  }
+
+  /// Snapshot leaf entries, not selected groups. A single flat batch caps
+  /// all concurrent requests and shares the exact same cancellation policy.
+  Future<bool> updateEntries(
+    Iterable<BiliDownloadEntryInfo> entries,
+    Future<bool> Function(BiliDownloadEntryInfo e) toElement, {
+    VoidCallback? endSelection,
+  }) async {
+    if (_updatesClosed || !mounted || _updateTag != null) return false;
+    final selected = entries.take(kMaxUpdateCount + 1).toList(growable: false);
+    if (checkUpdateCount(selected.length)) return false;
+
+    final tag = 'download-metadata-update-${_nextUpdateDialog++}';
+    _updateTag = tag;
+    bool dismissed = false;
+    bool finishing = false;
+    bool selectionEnded = false;
+    bool cancelled() => dismissed || _updatesClosed || !mounted;
+    void finishSelection() {
+      if (selectionEnded) return;
+      selectionEnded = true;
+      if (mounted && !_updatesClosed) endSelection?.call();
     }
 
-    toastUpdateResult(dismiss, isSuccess);
-
-    return isSuccess;
+    // Use our own tagged dialog (with the existing loading appearance).
+    // A completed/cancelled job must never dismiss another page's dialog.
+    bool isSuccess = true;
+    try {
+      unawaited(
+        SmartDialog.show<void>(
+          tag: tag,
+          bindWidget: context,
+          clickMaskDismiss: SmartDialog.config.loading.clickMaskDismiss,
+          builder: (_) => const LoadingWidget('loading...'),
+          onDismiss: () {
+            if (!finishing) dismissed = true;
+            finishSelection();
+          },
+        ),
+      );
+      for (
+        var start = 0;
+        start < selected.length && !cancelled();
+        start += kUpdateConcurrency
+      ) {
+        final results = await Future.wait([
+          for (final entry in selected.skip(start).take(kUpdateConcurrency))
+            () async {
+              if (cancelled()) return false;
+              try {
+                return await toElement(entry);
+              } catch (_) {
+                return false;
+              }
+            }(),
+        ]);
+        if (results.any((ok) => !ok)) isSuccess = false;
+      }
+      return isSuccess && !cancelled();
+    } catch (_) {
+      isSuccess = false;
+      return false;
+    } finally {
+      final wasCancelled = cancelled();
+      finishing = true;
+      finishSelection();
+      if (mounted && !_updatesClosed) {
+        SmartDialog.showToast(
+          wasCancelled
+              ? '已取消'
+              : isSuccess
+              ? '更新成功'
+              : '更新失败',
+        );
+      }
+      if (!dismissed) unawaited(SmartDialog.dismiss(tag: tag));
+      _updateTag = null;
+    }
   }
 
   Future<bool> onUpdate(
