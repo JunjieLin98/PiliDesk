@@ -12,6 +12,7 @@ import 'package:PiliPlus/utils/accounts/cookie_jar_adapter.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/set_int_adapter.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/settings_import_transaction.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:path/path.dart' as path;
@@ -92,16 +93,10 @@ abstract final class GStorage {
   static Future<void> importAllSettings(String data) =>
       importAllJsonSettings(jsonDecode(data));
 
-  static Future<List<void>> importAllJsonSettings(
-    Map<String, dynamic> map,
-  ) {
-    final settingJson = map[setting.name];
-    final videoJson = map[video.name];
-    return Future.wait([
-      setting.clear().whenComplete(() => setting.putAll(settingJson)),
-      video.clear().whenComplete(() => video.putAll(videoJson)),
-    ]);
-  }
+  static final _settingsImporter = SettingsImportTransaction();
+
+  static Future<List<void>> importAllJsonSettings(Map<String, dynamic> map) =>
+      _settingsImporter.apply(setting, video, map);
 
   static void regAdapter() {
     Hive
