@@ -1,9 +1,11 @@
 import 'offline_http.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:PiliPlus/http/init.dart';
@@ -36,12 +38,14 @@ ResponseBody response(
   List<int> bytes, {
   String? range,
   int? length,
+  String? etag,
 }) => ResponseBody.fromBytes(
   bytes,
   status,
   headers: {
     'content-length': [(length ?? bytes.length).toString()],
     if (range != null) 'content-range': [range],
+    if (etag != null) 'etag': [etag],
   },
 );
 
@@ -51,6 +55,24 @@ void main() {
   late File file;
   late List<Object?> completions;
   late List<(int, int)> progress;
+  late FixtureAdapter fixture;
+  const fixtureUrl = 'https://fixture.invalid/video.bin';
+  const fixtureTag = '"fixture-v1"';
+  File receipt() => File('${file.path}.pilidesk-range.json');
+
+  void expectRequests(List<(String, String?)> expected) {
+    expect(
+      fixture.requests.map((r) => (r.headers['range'], r.headers['if-range'])),
+      orderedEquals(expected),
+    );
+  }
+
+  void expectRangeFailure(String message) {
+    expect(
+      completions.single,
+      isA<FormatException>().having((e) => e.message, 'message', message),
+    );
+  }
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('pilidesk-range-');
@@ -65,11 +87,22 @@ void main() {
 
   Future<DownloadManager> run(
     List<int> partial,
-    ResponseBody Function(RequestOptions) respond,
-  ) async {
+    ResponseBody Function(RequestOptions) respond, {
+    int? receiptTotal,
+  }) async {
     await file.writeAsBytes(partial);
-    final adapter = FixtureAdapter(respond);
-    Request.http11Dio.httpClientAdapter = adapter;
+    if (receiptTotal != null) {
+      await receipt().writeAsString(
+        jsonEncode({
+          'uriDigest': sha256.convert(utf8.encode(fixtureUrl)).toString(),
+          'etag': fixtureTag,
+          'total': receiptTotal,
+        }),
+        flush: true,
+      );
+    }
+    fixture = FixtureAdapter(respond);
+    Request.http11Dio.httpClientAdapter = fixture;
     final manager = DownloadManager(
       url: 'https://fixture.invalid/video.bin',
       path: file.path,
@@ -89,54 +122,80 @@ void main() {
   });
 
   test('valid 206 suffix with matching offset yields exact bytes', () async {
-    final manager = await run([10, 20], (r) {
-      final start = r.headers['range'];
-      if (start == null || start == 'bytes=0-') {
-        return response(200, [10, 20, 30, 40]);
-      }
-      expect(start, 'bytes=2-');
-      return response(206, [30, 40], range: 'bytes 2-3/4');
-    });
+    final manager = await run(
+      [10, 20],
+      (_) => response(206, [30, 40], range: 'bytes 2-3/4', etag: fixtureTag),
+      receiptTotal: 4,
+    );
+    expectRequests([('bytes=2-', fixtureTag)]);
     expect(manager.status, DownloadStatus.completed);
     expect(await file.readAsBytes(), [10, 20, 30, 40]);
     expect(completions.single, isNull);
+    expect(progress.first, (2, 4));
+    expect(progress.last, (4, 4));
+    expect(receipt().existsSync(), isFalse);
   });
 
   test('ignored Range full 200 must replace stale prefix not append', () async {
-    final manager = await run([99, 98], (_) => response(200, [10, 20, 30, 40]));
+    final manager = await run(
+      [99, 98],
+      (_) => response(200, [10, 20, 30, 40], etag: '"fixture-v2"'),
+      receiptTotal: 4,
+    );
+    expectRequests([('bytes=2-', fixtureTag)]);
     expect(manager.status, DownloadStatus.completed);
     expect(await file.readAsBytes(), [10, 20, 30, 40]);
     expect(completions.single, isNull);
+    expect(receipt().existsSync(), isFalse);
   });
 
   test(
     '206 wrong starting offset must not mark corrupted file complete',
     () async {
-      final manager = await run([
-        10,
-        20,
-      ], (_) => response(206, [20, 30, 40], range: 'bytes 1-3/4'));
-      expect(manager.status, isNot(DownloadStatus.completed));
-      expect(completions.single, isNotNull);
+      final manager = await run(
+        [10, 20],
+        (_) =>
+            response(206, [20, 30, 40], range: 'bytes 1-3/4', etag: fixtureTag),
+        receiptTotal: 4,
+      );
+      expectRequests([('bytes=2-', fixtureTag), ('bytes=0-', null)]);
+      expect(manager.status, DownloadStatus.failDownload);
+      expectRangeFailure('Invalid or unverified content range');
+      expect(await file.readAsBytes(), [10, 20]);
+      expect(receipt().existsSync(), isTrue);
     },
   );
 
   test('206 malformed Content-Range must not report success', () async {
-    final manager = await run([
-      10,
-      20,
-    ], (_) => response(206, [30, 40], range: 'not-a-range'));
-    expect(manager.status, isNot(DownloadStatus.completed));
-    expect(completions.single, isNotNull);
+    final manager = await run(
+      [10, 20],
+      (_) => response(206, [30, 40], range: 'not-a-range', etag: fixtureTag),
+      receiptTotal: 4,
+    );
+    expectRequests([('bytes=2-', fixtureTag), ('bytes=0-', null)]);
+    expect(manager.status, DownloadStatus.failDownload);
+    expectRangeFailure('Invalid or unverified content range');
+    expect(await file.readAsBytes(), [10, 20]);
+    expect(receipt().existsSync(), isTrue);
   });
 
   test('206 truncated body must not report success', () async {
-    final manager = await run([
-      10,
-      20,
-    ], (_) => response(206, [30], range: 'bytes 2-3/4', length: 2));
-    expect(manager.status, isNot(DownloadStatus.completed));
-    expect(completions.single, isNotNull);
+    final manager = await run(
+      [10, 20],
+      (_) => response(
+        206,
+        [30],
+        length: 2,
+        range: 'bytes 2-3/4',
+        etag: fixtureTag,
+      ),
+      receiptTotal: 4,
+    );
+    expectRequests([('bytes=2-', fixtureTag)]);
+    expect(manager.status, DownloadStatus.failDownload);
+    expectRangeFailure('Incomplete response body');
+    expect(await file.readAsBytes(), [10, 20, 30]);
+    expect(receipt().existsSync(), isTrue);
   });
 
   test('unverified partial prefix cannot be certified by a matching 206 offset alone', () async {
@@ -155,23 +214,37 @@ void main() {
   });
 
   test('206 not covering remainder cannot be marked complete', () async {
-    final manager = await run([
-      10,
-      20,
-    ], (_) => response(206, [30, 40], range: 'bytes 2-3/5'));
-    expect(manager.status, isNot(DownloadStatus.completed));
-    expect(completions.single, isNotNull);
+    final manager = await run(
+      [10, 20],
+      (_) => response(206, [30, 40], range: 'bytes 2-3/5', etag: fixtureTag),
+      receiptTotal: 5,
+    );
+    expectRequests([('bytes=2-', fixtureTag), ('bytes=0-', null)]);
+    expect(manager.status, DownloadStatus.failDownload);
+    expectRangeFailure('Invalid or unverified content range');
+    expect(await file.readAsBytes(), [10, 20]);
+    expect(receipt().existsSync(), isTrue);
   });
 
   test(
     '206 body larger than advertised range cannot be marked complete',
     () async {
-      final manager = await run([
-        10,
-        20,
-      ], (_) => response(206, [30, 40, 50], range: 'bytes 2-3/4', length: 2));
-      expect(manager.status, isNot(DownloadStatus.completed));
-      expect(completions.single, isNotNull);
+      final manager = await run(
+        [10, 20],
+        (_) => response(
+          206,
+          [30, 40, 50],
+          length: 2,
+          range: 'bytes 2-3/4',
+          etag: fixtureTag,
+        ),
+        receiptTotal: 4,
+      );
+      expectRequests([('bytes=2-', fixtureTag)]);
+      expect(manager.status, DownloadStatus.failDownload);
+      expectRangeFailure('Response exceeds expected byte count');
+      expect(await file.readAsBytes(), [10, 20]);
+      expect(receipt().existsSync(), isFalse);
     },
   );
 
@@ -450,12 +523,16 @@ void main() {
   });
 
   test('416 mismatching total must not report success', () async {
-    final manager = await run([
-      10,
-      20,
-    ], (_) => response(416, [], range: 'bytes */8'));
-    expect(manager.status, isNot(DownloadStatus.completed));
-    expect(completions.single, isNotNull);
+    final manager = await run(
+      [10, 20],
+      (_) => response(416, [], range: 'bytes */8', etag: fixtureTag),
+      receiptTotal: 2,
+    );
+    expectRequests([('bytes=2-', fixtureTag), ('bytes=0-', null)]);
+    expect(manager.status, DownloadStatus.failDownload);
+    expectRangeFailure('Unverified unsatisfied range');
+    expect(await file.readAsBytes(), [10, 20]);
+    expect(receipt().existsSync(), isTrue);
   });
 
   test(
