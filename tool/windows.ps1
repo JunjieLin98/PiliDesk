@@ -19,6 +19,8 @@ if ($Task -in 'Check', 'Build', 'Package', 'Prepare') {
         if ($LASTEXITCODE) { throw 'Windows workflow scope regression failed' }
         & python -B ./test/windows/analysis_gate_test.py
         if ($LASTEXITCODE) { throw 'Windows analyzer gate regression failed' }
+        & python -B ./test/windows/build_inputs_test.py
+        if ($LASTEXITCODE) { throw 'Windows pinned build input regression failed' }
         & ./test/windows/release_gate_test.ps1
         & ./test/windows/final_import_gate_test.ps1
         & python -B ./test/windows/attribution_gate.py
@@ -177,6 +179,8 @@ switch ($Task) {
         $r5Args = @()
         if ($env:PILIDESK_R5_ARCHIVE) { $r5Args = @('--archive', $env:PILIDESK_R5_ARCHIVE) }
         Invoke-PiliCommand python -B ./tool/windows_r5.py @r5Args
+        Invoke-PiliCommand python -B ./tool/windows_build_inputs.py stage
+        $env:NUGET_PACKAGES = Join-Path $local "pinned-build-inputs/global-packages"
         Invoke-PiliCommand $flutter pub get --offline --enforce-lockfile
         # Flutter passes the generated plugin registrant URI to the front
         # end. Give this generated file a stable package URI instead of an

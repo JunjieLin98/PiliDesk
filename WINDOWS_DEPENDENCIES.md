@@ -19,6 +19,15 @@
 
 ## WebView2 和 NuGet
 
+Before CMake configuration, the Windows Build/Package command stages five
+SHA-256-pinned legacy media and NuGet archives using
+[tool/windows_build_inputs.json](tool/windows_build_inputs.json). NuGet uses a
+project-local verified feed and isolated cache; the generated native build
+verifies the exact 151 extracted files before the four consuming targets can
+compile/link. Missing, changed or unexpected inputs stop the build. This is
+separate from the final R5 runtime substitution and final PE-import gate.
+
+
 [插件 CMake](https://github.com/bggRGjQaUbCoE/flutter_inappwebview/blob/0bfa46dfff87f0d9e9d5e13cbd5c4a7c7310f8c9/flutter_inappwebview_windows/windows/CMakeLists.txt) 指定下列三个包。三个固定版本的 nuspec 均无传递依赖，许可见 `app-notices/`。
 
 | 包 | 版本与许可 | 来源 |

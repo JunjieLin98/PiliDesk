@@ -62,7 +62,39 @@ add_subdirectory("runner")
 # let the optional jni plugin discover that JDK and bundle dartjni.dll (which
 # would also introduce a JVM runtime dependency outside our release inventory).
 set(CMAKE_DISABLE_FIND_PACKAGE_JNI TRUE)
+# Before upstream CMake may consume/download any pre-link media inputs,
+# insist on the project's SHA-256-pinned archives and isolated NuGet feed.
+find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+set(PILIDESK_INPUT_VERIFIER "${CMAKE_CURRENT_SOURCE_DIR}/../tool/windows_build_inputs.py")
+execute_process(
+  COMMAND "${Python3_EXECUTABLE}" -B "${PILIDESK_INPUT_VERIFIER}"
+          verify-staged --build "${CMAKE_BINARY_DIR}"
+  RESULT_VARIABLE pilidesk_inputs_result)
+if(NOT pilidesk_inputs_result STREQUAL "0")
+  message(FATAL_ERROR "Run tool/windows.ps1 Build or Package to provision verified Windows inputs")
+endif()
 include(flutter/generated_plugins.cmake)
+
+# Recheck all extracted inputs after plugin extraction/package provisioning,
+# but before any consumer is allowed to compile or link against them.
+add_custom_target(pilidesk_verify_native_inputs
+  COMMAND "${Python3_EXECUTABLE}" -B "${PILIDESK_INPUT_VERIFIER}"
+          verify-extracted --build "${CMAKE_BINARY_DIR}"
+  VERBATIM)
+foreach(input_target media_kit_libs_windows_video_LIBMPV_EXTRACT
+                     media_kit_libs_windows_video_ANGLE_EXTRACT
+                     flutter_inappwebview_windows_DEPENDENCIES_DOWNLOAD)
+  if(TARGET ${input_target})
+    add_dependencies(pilidesk_verify_native_inputs ${input_target})
+  endif()
+endforeach()
+foreach(consumer media_kit_libs_windows_video_plugin media_kit_video_plugin
+                 flutter_inappwebview_windows_plugin ${BINARY_NAME})
+  if(NOT TARGET ${consumer})
+    message(FATAL_ERROR "Missing pinned input consumer: ${consumer}")
+  endif()
+  add_dependencies(${consumer} pilidesk_verify_native_inputs)
+endforeach()
 if(TARGET jni)
   message(FATAL_ERROR "Windows package must not build the Android-only JNI bridge")
 endif()
