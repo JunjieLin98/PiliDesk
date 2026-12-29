@@ -9,6 +9,10 @@ import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 class FavCheeseController
     extends CommonListController<SpaceCheeseData, SpaceCheeseItem> {
   final mid = Accounts.main.mid;
+  final _requestOwner = Accounts.main;
+
+  @override
+  bool get requestScopeValid => identical(_requestOwner, Accounts.main);
 
   @override
   void onInit() {

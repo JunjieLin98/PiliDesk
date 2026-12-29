@@ -106,6 +106,9 @@ class FavDetailController
   late final account = Accounts.main;
 
   @override
+  bool get requestScopeValid => identical(account, Accounts.main);
+
+  @override
   int get count => folderInfo.value.mediaCount;
 
   @override

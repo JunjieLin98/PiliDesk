@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:PiliPlus/common/widgets/flutter/refresh_indicator.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/extension/scroll_controller_ext.dart';
 import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/widgets.dart' show ScrollController, GlobalKey;
@@ -48,6 +49,47 @@ abstract class CommonController<R, T> extends GetxController
 
   bool isLoading = false;
   Rx<LoadingState> get loadingState;
+
+  int _requestGeneration = 0;
+  int? _accountRevision;
+
+  /// Controllers bound to one specific account can reject a newer owner.
+  bool get requestScopeValid => true;
+
+  bool get requestAccountChanged =>
+      _accountRevision != null && _accountRevision != Accounts.requestRevision;
+
+  int? beginRequest() {
+    if (isClosed) return null;
+    final generation = ++_requestGeneration;
+    if (!requestScopeValid) {
+      isLoading = false;
+      loadingState.value = const Error('账号已切换，请重新打开或刷新');
+      return null;
+    }
+    final changed = requestAccountChanged;
+    _accountRevision = Accounts.requestRevision;
+    isLoading = true;
+    if (changed) {
+      // Do not retain the previous account's private cached rows.
+      loadingState.value = LoadingState.loading();
+    }
+    return generation;
+  }
+
+  bool isCurrentRequest(int generation) =>
+      generation == _requestGeneration &&
+      !isClosed &&
+      !requestAccountChanged &&
+      requestScopeValid;
+
+  void finishRequest(int generation) {
+    if (generation != _requestGeneration) return;
+    isLoading = false;
+    if (!isClosed && (requestAccountChanged || !requestScopeValid)) {
+      loadingState.value = const Error('账号已切换，请重新打开或刷新');
+    }
+  }
 
   Future<LoadingState<R>> customGetData();
 

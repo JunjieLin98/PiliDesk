@@ -94,6 +94,10 @@ class LaterController extends MultiSelectController<LaterData, LaterItemModel>
   final LaterViewType laterViewType;
 
   late final mid = Accounts.main.mid;
+  late final _requestOwner = Accounts.main;
+
+  @override
+  bool get requestScopeValid => identical(_requestOwner, Accounts.main);
 
   final RxBool asc = false.obs;
 

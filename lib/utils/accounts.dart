@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models_new/history/recent_playback.dart';
@@ -9,9 +11,12 @@ import 'package:hive_ce/hive.dart';
 
 abstract final class Accounts {
   static late final Box<LoginAccount> account;
-  static final List<Account> accountMode = List.filled(
-    AccountType.values.length,
-    AnonymousAccount(),
+  // This scalar is lazy and independent of the guest account/network setup.
+  // ListBase intercepts every actual role replacement, including direct callers.
+  static int _requestRevision = 0;
+  static int get requestRevision => _requestRevision;
+  static final List<Account> accountMode = _AccountModes(
+    List.filled(AccountType.values.length, AnonymousAccount()),
   );
   static final _identity = Expando<Object>();
   static (Object, Object, Object)? _recentOwner;
@@ -239,5 +244,27 @@ abstract final class Accounts {
     if (selected.isLogin && identical(main, selected)) {
       await LoginUtils.onLoginMain(selected, false);
     }
+  }
+}
+
+/// Preserve `List<Account>` semantics while detecting same-UID instance changes.
+class _AccountModes extends ListBase<Account> {
+  _AccountModes(this._items);
+  final List<Account> _items;
+
+  @override
+  int get length => _items.length;
+
+  @override
+  set length(int value) => _items.length = value;
+
+  @override
+  Account operator [](int index) => _items[index];
+
+  @override
+  void operator []=(int index, Account value) {
+    if (identical(_items[index], value)) return;
+    _items[index] = value;
+    Accounts._requestRevision++;
   }
 }

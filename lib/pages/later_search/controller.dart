@@ -5,6 +5,7 @@ import 'package:PiliPlus/models_new/later/list.dart';
 import 'package:PiliPlus/pages/common/multi_select/base.dart';
 import 'package:PiliPlus/pages/common/search/common_search_controller.dart';
 import 'package:PiliPlus/pages/later/controller.dart' show BaseLaterController;
+import 'package:PiliPlus/utils/accounts.dart';
 import 'package:get/get.dart';
 
 class LaterSearchController
@@ -15,6 +16,12 @@ class LaterSearchController
         BaseLaterController {
   dynamic mid;
   dynamic count;
+  late final _requestOwner = Accounts.main;
+
+  @override
+  bool get requestScopeValid =>
+      identical(_requestOwner, Accounts.main) &&
+      (mid == null || mid == Accounts.main.mid);
 
   @override
   void onInit() {

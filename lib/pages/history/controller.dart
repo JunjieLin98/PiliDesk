@@ -24,6 +24,9 @@ class HistoryController
 
   Account get account => baseCtr.account;
 
+  @override
+  bool get requestScopeValid => identical(account, Accounts.history);
+
   final String? type;
   TabController? tabController;
   late RxList<HistoryTab> tabs = <HistoryTab>[].obs;

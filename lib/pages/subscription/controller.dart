@@ -13,6 +13,9 @@ class SubController extends CommonListController<SubData, SubItemModel> {
   late final account = Accounts.main;
 
   @override
+  bool get requestScopeValid => identical(account, Accounts.main);
+
+  @override
   void onInit() {
     super.onInit();
     queryData();
