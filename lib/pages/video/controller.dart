@@ -859,6 +859,15 @@ class VideoDetailController extends GetxController
     final session = _session..querying = true;
     try {
       await _queryVideoUrl(session, fromReset, autoFullScreenFlag);
+    } on StateError {
+      if (session.active) {
+        _autoPlay.value = false;
+        videoState.value = false;
+        if (plPlayerController.isFullScreen.value) {
+          plPlayerController.triggerFullScreen(status: false);
+        }
+        SmartDialog.showToast('未找到可播放的视频资源');
+      }
     } finally {
       session.querying = false;
     }
@@ -995,7 +1004,7 @@ class VideoDetailController extends GetxController
         video,
         cacheVideoQa,
         response.acceptQuality,
-        response.supportFormats!,
+        response.supportFormats,
         preferCodecs,
       );
       firstVideo = targetVideo;

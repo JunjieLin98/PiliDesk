@@ -146,22 +146,11 @@ abstract final class VideoUtils {
     return VideoDecodeFormatType.fromString(codecs.first);
   }
 
-  static int _findAvailableVideoQuality(
-    List<VideoItem> videoList,
-    List<int>? acceptQuality,
-    int preferQuality,
-  ) {
-    final highestVideoQa = videoList.first.id;
-    if (preferQuality >= highestVideoQa) {
-      return highestVideoQa;
-    }
-
-    if (acceptQuality != null && acceptQuality.isNotEmpty) {
-      return acceptQuality.findTargetMedia((e) => e, preferQuality);
-    }
-
-    return videoList.findTargetMedia((e) => e.id, preferQuality).quality.code;
-  }
+  static bool _knownVideoCodec(String? codec) =>
+      codec != null &&
+      VideoDecodeFormatType.values.any(
+        (type) => type.codes.any(codec.startsWith),
+      );
 
   static (
     int targetQuality,
@@ -173,37 +162,44 @@ abstract final class VideoUtils {
     List<VideoItem> videoList,
     int preferQuality,
     List<int>? acceptQuality,
-    List<FormatItem> supportFormats,
+    List<FormatItem>? supportFormats,
     List<VideoDecodeFormatType> preferCodecs,
   ) {
-    assert(videoList.isNotEmpty);
-
-    final targetQuality = _findAvailableVideoQuality(
-      videoList,
-      acceptQuality,
-      preferQuality,
-    );
-
-    final targetFormat = supportFormats.firstWhere(
-      (e) => e.quality == targetQuality,
-      orElse: () => supportFormats.first,
-    );
-
-    final targetDecode = VideoUtils.selectCodec(
-      targetFormat.codecs!,
-      preferCodecs,
-    );
-
-    final targetQaVideoList = videoList
-        .where((e) => e.id == targetQuality)
+    // acceptQuality/supportFormats describe advertised options, not
+    // necessarily DASH representations available for this request/account.
+    // Select only from actual known-codec representations, regardless of
+    // server order, and report the codec of the representation we selected.
+    final playable = videoList
+        .where((item) => _knownVideoCodec(item.codecs))
         .toList();
-
-    final targetVideo = targetQaVideoList.firstWhere(
-      (e) => targetDecode.codes.any(e.codecs!.startsWith),
-      orElse: () => targetQaVideoList.first,
+    if (playable.isEmpty) {
+      throw StateError('No supported codec in DASH video streams');
+    }
+    final quality = playable
+        .findTargetMedia((item) => item.id, preferQuality)
+        .id;
+    final candidates = playable.where((item) => item.id == quality).toList();
+    final codecs = {for (final item in candidates) item.codecs!};
+    final decode = selectCodec(codecs, preferCodecs);
+    final selected = candidates.firstWhere(
+      (item) => decode.codes.any(item.codecs!.startsWith),
     );
 
-    return (targetVideo.id, targetFormat, targetDecode, targetVideo);
+    FormatItem? metadata;
+    for (final item in supportFormats ?? const <FormatItem>[]) {
+      if (item.quality == quality) {
+        metadata = item;
+        break;
+      }
+    }
+    final format = FormatItem(
+      quality: quality,
+      format: metadata?.format,
+      displayDesc: metadata?.displayDesc ?? selected.quality.shortDesc,
+      newDesc: metadata?.newDesc ?? selected.quality.desc,
+      codecs: codecs.toList(),
+    );
+    return (quality, format, decode, selected);
   }
 
   static AudioItem findTargetAudio(
