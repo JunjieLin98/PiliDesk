@@ -83,18 +83,10 @@ abstract final class ConfigArchive {
     Uint8List bytes, {
     required Future<bool> Function(String warning) onWarning,
   }) async {
-    if (bytes.length > _maxTotalBytes) {
-      throw UnsupportedError('数据包过大');
-    }
-
-    final archive = ZipDecoder().decodeBytes(bytes);
-
-    // 校验 meta
-    final metaFile = archive.find(metaFileName);
-    if (metaFile == null) {
-      throw UnsupportedError('不是有效的数据包（缺少 $metaFileName）');
-    }
-    final meta = jsonDecode(utf8.decode(metaFile.content));
+    // Validate the whole archive before showing warnings or changing data.
+    // A corrupt later entry must not leave earlier settings applied.
+    final staged = _stageArchive(bytes);
+    final meta = staged.json[metaFileName];
     if (meta is! Map || meta['type'] != _type) {
       throw UnsupportedError('不是有效的数据包');
     }
@@ -114,22 +106,16 @@ abstract final class ConfigArchive {
     }
 
     final sb = StringBuffer();
-    var totalBytes = 0;
 
     Future<void> apply<T>(
       String name,
       FutureOr<void> Function(T) action,
     ) async {
-      if (archive.find(name) case final file?) {
-        totalBytes += file.size;
-        if (totalBytes > _maxTotalBytes) throw UnsupportedError('数据包过大');
-
+      if (staged.json.containsKey(name)) {
         try {
-          await action(jsonDecode(utf8.decode(file.content)) as T);
+          await action(staged.json[name] as T);
         } catch (e) {
-          sb.writeln('$name：$e');
-        } finally {
-          file.closeSync();
+          sb.writeln('$name: $e');
         }
       }
     }
@@ -140,20 +126,15 @@ abstract final class ConfigArchive {
     await apply(replyFileName, _importReply);
     await apply(searchFileName, _importSearch);
 
-    if (archive.find(fontFileName) case final file?) {
-      totalBytes += file.size;
-      if (totalBytes > _maxTotalBytes) throw UnsupportedError('数据包过大');
+    if (staged.font case final bytes?) {
       final family = GStorage.setting.get(SettingBoxKey.appFont);
       if (family is String && family.contains('/')) {
         try {
-          final bytes = file.content;
           await ui.loadFontFromList(bytes, fontFamily: family);
           await FontUtils.fontFile.writeAsBytes(bytes);
           FontUtils.appFont = (fontFamily: family, isCustom: true);
         } catch (e) {
           sb.writeln('$fontFileName：$e');
-        } finally {
-          file.closeSync();
         }
       } else {
         sb.writeln('$fontFileName：无法获取字体名');
@@ -161,6 +142,100 @@ abstract final class ConfigArchive {
     }
 
     return sb.toString();
+  }
+
+  static ({Map<String, Object?> json, Uint8List? font}) _stageArchive(
+    Uint8List bytes,
+  ) {
+    if (bytes.length > _maxTotalBytes) {
+      throw UnsupportedError('Configuration archive is too large');
+    }
+
+    // Reject aggregate declared sizes, duplicate names and symlinks BEFORE
+    // creating a decoder: the latter can read symbolic-link targets eagerly.
+    final declared = <String, int>{};
+    var declaredTotal = 0;
+    final input = InputMemoryStream(bytes);
+    try {
+      for (final header in ZipDirectory().headers(
+        input,
+        verify: true,
+        files: false,
+      )) {
+        final name = header.filename;
+        final size = header.uncompressedSize;
+        final unixType = (header.externalFileAttributes >> 16) & 0xf000;
+        if (declared.length >= 128 ||
+            name.isEmpty ||
+            declared.containsKey(name) ||
+            unixType == 0xa000 ||
+            size < 0 ||
+            size > _maxTotalBytes - declaredTotal) {
+          throw const FormatException('Invalid configuration archive entry');
+        }
+        declared[name] = size;
+        declaredTotal += size;
+      }
+    } finally {
+      input.closeSync();
+    }
+    if (!declared.containsKey(metaFileName)) {
+      throw const FormatException('Missing configuration archive metadata');
+    }
+
+    final archive = ZipDecoder().decodeBytes(
+      bytes,
+      verify: true,
+      throwOnError: true,
+    );
+    final json = <String, Object?>{};
+    Uint8List? font;
+    final decoded = <String>{};
+    const jsonEntries = {
+      metaFileName,
+      settingFileName,
+      accountFileName,
+      blacklistFileName,
+      replyFileName,
+      searchFileName,
+    };
+    try {
+      for (final file in archive.files) {
+        final name = file.name;
+        final expected = declared[name];
+        final recognized = jsonEntries.contains(name) || name == fontFileName;
+        if (!decoded.add(name) ||
+            expected == null ||
+            file.size != expected ||
+            file.isSymbolicLink ||
+            (!file.isFile && (recognized || expected != 0))) {
+          throw const FormatException('Invalid configuration archive entry');
+        }
+        if (!file.isFile) continue;
+        // Include unknown regular entries in integrity validation as well.
+        // The decoder bounds each decompression by its declared size.
+        final content = file.readBytes();
+        if (content == null || content.length != expected) {
+          throw const FormatException(
+            'Configuration archive entry size mismatch',
+          );
+        }
+        if (name == fontFileName) {
+          font = content;
+        } else if (jsonEntries.contains(name)) {
+          json[name] = jsonDecode(utf8.decode(content));
+        }
+      }
+      if (decoded.length != declared.length ||
+          !json.containsKey(metaFileName)) {
+        throw const FormatException('Incomplete configuration archive');
+      }
+    } finally {
+      for (final file in archive.files) {
+        file.closeSync();
+      }
+    }
+    return (json: json, font: font);
   }
 
   /// 生成合并警告
