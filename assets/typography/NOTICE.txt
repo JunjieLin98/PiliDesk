@@ -1,0 +1,23 @@
+Typeface and interface symbols in PiliDesk
+
+Roboto Bold, Version 2.137 (2017)
+Copyright 2011 Google Inc. All Rights Reserved.
+The original roboto-bold.ttf file is redistributed without changes under
+the Apache License, Version 2.0. The complete license is in Apache-2.0.txt.
+The application uses the local family alias PiliDeskNumbers for badge IDs.
+Original file SHA-256
+7d0b991ee3e0be7af01ad7ea8cd2beea6c00a25e679a0226b6737f079aafff86
+
+Material Icons, Regular (2022-09-06)
+Copyright 2019 Google LLC. All Rights Reserved.
+https://fonts.google.com/icons
+See the accompanying Material-CC-BY-4.0.txt from the Flutter SDK and
+https://creativecommons.org/licenses/by/4.0/
+Release builds may subset this font to retain the symbols used by the app.
+PiliDesk does not redraw these glyphs. Original materialicons-regular.otf SHA-256
+d9865b671a09d683d13a863089d8825e0f61a37696ce5d7d448bc8023aa62453
+
+Both fonts and license texts come from Flutter 3.50.4 for Windows, revision
+fd84ba6db81a704a5cc59ea539c3ecc244c930b3, bin/cache/artifacts/material_fonts.
+https://storage.googleapis.com/flutter_infra_release/flutter/fonts/3012db47f3130e62f7cc0beabff968a33cbec8d8/fonts.zip
+https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.50.4-stable.zip

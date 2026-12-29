@@ -1,0 +1,67 @@
+name: PiliDesk Windows x64
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Optional version tag. Must point to the checked-out commit. No release is published.
+        type: string
+        required: false
+        default: ""
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional vX.Y.Z tag at the selected ref
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-app:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Provision sealed R5 inputs
+        env:
+          R5_URL: ${{ vars.PILIDESK_R5_URL }}
+        run: |
+          if ($env:R5_URL -notmatch '^https://github\.com/[^/]+/[^/]+/releases/download/[^/]+/PiliDesk-R5-input\.zip$') {
+            throw 'Set PILIDESK_R5_URL to the approved, immutable R5 input asset.'
+          }
+          $archive = Join-Path $env:RUNNER_TEMP 'PiliDesk-R5-input.zip'
+          curl.exe --proto '=https' --proto-redir '=https' -fLsS --retry 2 -o $archive $env:R5_URL
+          if ($LASTEXITCODE) { throw 'R5 asset fetch failed' }
+          python -B ./tool/windows_r5.py --archive $archive
+          if ($LASTEXITCODE) { throw 'R5 archive or material validation failed' }
+      - name: Verify source and installer identity
+        run: ./tool/windows.ps1 Check
+      - name: Verify the pinned Microsoft NuGet CLI
+        run: ./tool/windows.ps1 NuGet
+      - name: Bootstrap the pinned project SDK and locked packages
+        run: ./tool/windows.ps1 Setup
+      - name: Run the test suite
+        run: ./tool/windows.ps1 Test
+      - name: Build and verify the x64 bundle, installer and archive
+        env:
+          PILIDESK_TAG: ${{ inputs.tag }}
+        run: |
+          ./tool/windows_inno.ps1 -ProvisionCI
+          ./tool/windows.ps1 Package -Tag "$env:PILIDESK_TAG"
+      - name: Keep local-build artifacts for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PiliDesk-Windows-x64
+          if-no-files-found: error
+          path: |
+            dist/PiliDesk_windows_*_x64_portable.zip
+            dist/PiliDesk_windows_*_x64_setup.exe
+            dist/PiliDesk_windows_*_x64_native-source.zip
+            dist/PiliDesk_windows_*_x64_SHA256SUMS.txt
