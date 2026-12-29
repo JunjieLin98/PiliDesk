@@ -49,6 +49,28 @@ class LoginPageController extends GetxController
   Timer? smsSendCooldownTimer;
 
   bool _isReq = false;
+  bool _qrFetching = false;
+  bool _qrInstalling = false;
+  bool _qrTabActive = false;
+  int _qrEpoch = 0;
+  ModalRoute<dynamic>? _qrRoute;
+
+  void bindQrRoute(ModalRoute<dynamic>? route) => _qrRoute = route;
+
+  ({String authCode, String url})? get activeQrData =>
+      qrCodeLeftTime.value > 0 ? codeInfo.value.dataOrNull : null;
+
+  bool _currentQr(int epoch) =>
+      !isClosed && epoch == _qrEpoch && tabController.index == 2;
+
+  void _invalidateQr() {
+    _qrEpoch++;
+    qrCodeTimer?.cancel();
+    qrCodeTimer = null;
+    _isReq = false;
+    _qrFetching = false;
+  }
+
   bool _isVerifyingCaptcha = false;
 
   @override
@@ -63,7 +85,8 @@ class LoginPageController extends GetxController
     tabController
       ..removeListener(_handleTabChange)
       ..dispose();
-    qrCodeTimer?.cancel();
+    _invalidateQr();
+    _qrRoute = null;
     smsSendCooldownTimer?.cancel();
     telTextController.dispose();
     usernameTextController.dispose();
@@ -74,48 +97,103 @@ class LoginPageController extends GetxController
   }
 
   Future<void> refreshQRCode() async {
-    final res = await LoginHttp.getHDcode();
-    if (res case Success(:final response)) {
-      qrCodeTimer?.cancel();
-      codeInfo.value = res;
-      qrCodeTimer = Timer.periodic(const Duration(milliseconds: 1000), (t) {
-        final left = 180 - t.tick;
+    if (isClosed || tabController.index != 2 || _qrInstalling) return;
+    _invalidateQr();
+    final epoch = _qrEpoch;
+    _qrFetching = true;
+    codeInfo.value = LoadingState.loading();
+    statusQRCode.value = '';
+    qrCodeLeftTime.value = 0;
+    final LoadingState<({String authCode, String url})> result;
+    try {
+      result = await LoginHttp.getHDcode();
+    } catch (_) {
+      if (!_currentQr(epoch)) return;
+      _qrFetching = false;
+      codeInfo.value = const Error('二维码获取失败，请重试');
+      return;
+    }
+
+    if (!_currentQr(epoch)) return;
+    _qrFetching = false;
+    codeInfo.value = result;
+    if (result case Success(:final response)) {
+      qrCodeLeftTime.value = 180;
+      qrCodeTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!_currentQr(epoch)) {
+          timer.cancel();
+          return;
+        }
+        final left = 180 - timer.tick;
         if (left <= 0) {
-          t.cancel();
-          statusQRCode.value = '二维码已过期，请刷新';
+          _invalidateQr();
           qrCodeLeftTime.value = 0;
+          statusQRCode.value = '二维码已过期，请刷新';
           return;
         }
         qrCodeLeftTime.value = left;
-        if (_isReq || tabController.index != 2) return;
-
-        _isReq = true;
-        LoginHttp.codePoll(response.authCode).then((value) async {
-          _isReq = false;
-          if (value['status']) {
-            t.cancel();
-            statusQRCode.value = '扫码成功';
-            await setAccount(
-              value['data'],
-              value['data']['cookie_info']['cookies'],
-            );
-            Get.back();
-          } else if (value['code'] == 86038) {
-            t.cancel();
-            qrCodeLeftTime.value = 0;
-          } else {
-            statusQRCode.value = value['msg'];
-          }
-        });
+        if (!_isReq && !_qrInstalling) {
+          unawaited(_pollQr(epoch, timer, response.authCode));
+        }
       });
     }
   }
 
-  void _handleTabChange() {
-    if (tabController.index == 2) {
-      if (qrCodeTimer == null || !qrCodeTimer!.isActive) {
-        refreshQRCode();
+  Future<void> _pollQr(int epoch, Timer timer, String authCode) async {
+    _isReq = true;
+    try {
+      final value = await LoginHttp.codePoll(authCode);
+      if (!_currentQr(epoch) || !timer.isActive) return;
+      if (value is! Map) return;
+      if (value['status'] == true) {
+        timer.cancel();
+        qrCodeTimer = null;
+        qrCodeLeftTime.value = 0;
+        _qrInstalling = true;
+        statusQRCode.value = '扫码成功';
+        final route = _qrRoute;
+        try {
+          final data = value['data'];
+          await setAccount(data, data['cookie_info']['cookies']);
+          // Never pop an unrelated route after asynchronous account install.
+          if (_currentQr(epoch) && route?.isCurrent == true) {
+            final navigator = route!.navigator;
+            if (navigator?.canPop() == true) navigator!.pop();
+          }
+        } catch (_) {
+          if (_currentQr(epoch)) {
+            codeInfo.value = const Error('登录保存失败，请刷新二维码重试');
+          }
+        } finally {
+          _qrInstalling = false;
+        }
+      } else if (value['code'] == 86038) {
+        _invalidateQr();
+        qrCodeLeftTime.value = 0;
+        statusQRCode.value = '二维码已过期，请刷新';
+      } else {
+        statusQRCode.value = value['msg']?.toString() ?? '';
       }
+    } catch (_) {
+      // Transient network failure: release the current poll and retry next tick.
+      if (_currentQr(epoch)) statusQRCode.value = '连接失败，正在重试';
+    } finally {
+      if (_currentQr(epoch)) _isReq = false;
+    }
+  }
+
+  void _handleTabChange() {
+    if (isClosed) return;
+    final active = tabController.index == 2;
+    if (active == _qrTabActive) return;
+    _qrTabActive = active;
+    if (active) {
+      if (!_qrFetching && !_qrInstalling) unawaited(refreshQRCode());
+    } else {
+      _invalidateQr();
+      qrCodeLeftTime.value = 0;
+      codeInfo.value = LoadingState.loading();
+      statusQRCode.value = '';
     }
   }
 

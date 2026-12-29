@@ -16,6 +16,18 @@ import 'package:hive_ce/hive.dart';
 abstract final class WbiSign {
   static Box get _localCache => GStorage.localCache;
   static final RegExp _chrFilter = RegExp(r"[!\'\(\)\*]");
+  static final _keyPattern = RegExp(r'^[0-9A-Za-z]{32}$');
+  static const _cstOffsetMs = 8 * Duration.millisecondsPerHour;
+  static bool _validKey(Object? key) =>
+      key is String && _keyPattern.hasMatch(key);
+
+  // WBI key rotation follows UTC+08:00, not the device timezone.
+  static bool _sameCstDay(int stamp, int now) =>
+      stamp > 0 &&
+      stamp <= now &&
+      (stamp + _cstOffsetMs) ~/ Duration.millisecondsPerDay ==
+          (now + _cstOffsetMs) ~/ Duration.millisecondsPerDay;
+
   static const _mixinKeyEncTab = <int>[
     46,
     47,
@@ -60,6 +72,10 @@ abstract final class WbiSign {
 
   // 为请求参数进行 wbi 签名
   static void encWbi(Map<String, Object> params, String mixinKey) {
+    if (!_validKey(mixinKey)) {
+      throw StateError('WBI signing metadata unavailable');
+    }
+    params.remove('w_rid');
     params['wts'] = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     // 按照 key 重排参数
     final List<String> keys = params.keys.toList()..sort();
@@ -80,10 +96,10 @@ abstract final class WbiSign {
     final resp = await Request().get(Api.userInfo);
     try {
       final wbiUrls = resp.data['data']['wbi_img'];
-      final mixinKey = getMixinKey(
-        Utils.getFileName(wbiUrls['img_url'], fileExt: false) +
-            Utils.getFileName(wbiUrls['sub_url'], fileExt: false),
-      );
+      final imgKey = Utils.getFileName(wbiUrls['img_url'], fileExt: false);
+      final subKey = Utils.getFileName(wbiUrls['sub_url'], fileExt: false);
+      if (!_validKey(imgKey) || !_validKey(subKey)) return '';
+      final mixinKey = getMixinKey(imgKey + subKey);
       await _localCache.putAll({
         LocalCacheKey.mixinKey: mixinKey,
         LocalCacheKey.timeStamp: requestedAt.millisecondsSinceEpoch,
@@ -94,18 +110,13 @@ abstract final class WbiSign {
     }
   }
 
-  static FutureOr<String> getWbiKeys() {
-    final nowDate = DateTime.now();
+  static FutureOr<String> getWbiKeys({DateTime? now}) {
+    final nowDate = now ?? DateTime.now();
     final stamp = _localCache.get(LocalCacheKey.timeStamp);
-    if (stamp is int && stamp > 0 && stamp <= nowDate.millisecondsSinceEpoch) {
-      final cachedDate = DateTime.fromMillisecondsSinceEpoch(stamp);
-      if (cachedDate.year == nowDate.year &&
-          cachedDate.month == nowDate.month &&
-          cachedDate.day == nowDate.day) {
-        final mixinKey = _localCache.get(LocalCacheKey.mixinKey);
-        if (mixinKey is String && mixinKey.length == _mixinKeyEncTab.length) {
-          return mixinKey;
-        }
+    if (stamp is int && _sameCstDay(stamp, nowDate.millisecondsSinceEpoch)) {
+      final mixinKey = _localCache.get(LocalCacheKey.mixinKey);
+      if (_validKey(mixinKey)) {
+        return mixinKey as String;
       }
     }
 
