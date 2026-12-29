@@ -305,11 +305,15 @@ abstract final class Pref {
     return appRcmd ? RcmdSource.app : RcmdSource.web;
   }
 
-  static String get systemProxyHost =>
-      _setting.get(SettingBoxKey.systemProxyHost, defaultValue: '');
+  static String get systemProxyHost {
+    final value = _setting.get(SettingBoxKey.systemProxyHost);
+    return value is String ? value : '';
+  }
 
-  static String get systemProxyPort =>
-      _setting.get(SettingBoxKey.systemProxyPort, defaultValue: '');
+  static String get systemProxyPort {
+    final value = _setting.get(SettingBoxKey.systemProxyPort);
+    return value is String ? value : '';
+  }
 
   static DynamicsTabType get defaultDynamicType =>
       DynamicsTabType.values[defaultDynamicTypeIndex];
@@ -731,8 +735,10 @@ abstract final class Pref {
   static set windowsFeatured(bool value) =>
       _setting.put(SettingBoxKey.windowsFeatured, value);
 
-  static bool get windowsRailExpanded =>
-      _setting.get(SettingBoxKey.windowsRailExpanded, defaultValue: !hideSideBarLabel);
+  static bool get windowsRailExpanded => _setting.get(
+    SettingBoxKey.windowsRailExpanded,
+    defaultValue: !hideSideBarLabel,
+  );
   static set windowsRailExpanded(bool value) =>
       _setting.put(SettingBoxKey.windowsRailExpanded, value);
 

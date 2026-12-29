@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:PiliPlus/http/api.dart';
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/http/network_security.dart';
 import 'package:PiliPlus/http/retry_interceptor.dart';
 import 'package:PiliPlus/http/user.dart';
 import 'package:PiliPlus/utils/accounts.dart';
@@ -133,47 +134,28 @@ class Request {
   }
 
   static (IOHttpClientAdapter, ConnectionManager?) _createPool() {
-    final bool enableSystemProxy;
-    late final String systemProxyHost;
-    late final int? systemProxyPort;
-    if (Pref.enableSystemProxy) {
-      systemProxyHost = Pref.systemProxyHost;
-      systemProxyPort = int.tryParse(Pref.systemProxyPort);
-      enableSystemProxy = systemProxyPort != null && systemProxyHost.isNotEmpty;
-    } else {
-      enableSystemProxy = false;
-    }
-
-    final http11Adapter = IOHttpClientAdapter(
-      createHttpClient: enableSystemProxy
-          ? () => HttpClient()
-              ..idleTimeout = const Duration(seconds: 15)
-              ..autoUncompress = false
-              ..findProxy = ((_) => 'PROXY $systemProxyHost:$systemProxyPort')
-              ..badCertificateCallback = (cert, host, port) => true
-          : () => HttpClient()
-              ..idleTimeout = const Duration(seconds: 15)
-              ..autoUncompress = false, // Http2Adapter没有自动解压, 统一行为
+    final policy = ClientNetworkPolicy(
+      proxyEnabled: Pref.enableSystemProxy,
+      host: Pref.systemProxyHost,
+      port: Pref.systemProxyPort,
+      windows: Platform.isWindows,
+      debugMode: kDebugMode,
+      userOptOut: Pref.badCertificateCallback,
     );
-
+    final http11Adapter = IOHttpClientAdapter(
+      createHttpClient: () {
+        final client = HttpClient()
+          ..idleTimeout = const Duration(seconds: 15)
+          ..autoUncompress = false;
+        policy.configureHttpClient(client);
+        return client;
+      },
+    );
     final connectionManager = _enableHttp2
         ? ConnectionManager(
             idleTimeout: const Duration(seconds: 15),
-            // 同时声明 http/1.1：只提供 http/1.1 的服务端（RFC 7301 严格实现）
-            // 会抛 DioH2NotSupportedException 并落到 fallbackAdapter，
-            // 否则 TLS 握手阶段就被 no_application_protocol 拒绝。
             supportedProtocols: const ['h2', 'http/1.1'],
-            onClientCreate: enableSystemProxy
-                ? (_, config) => config
-                    ..proxy = Uri(
-                      scheme: 'http',
-                      host: systemProxyHost,
-                      port: systemProxyPort,
-                    )
-                    ..onBadCertificate = (_) => true
-                : kDebugMode || Pref.badCertificateCallback
-                ? (_, config) => config.onBadCertificate = (_) => true
-                : null,
+            onClientCreate: (_, config) => policy.configureHttp2(config),
           )
         : null;
     return (http11Adapter, connectionManager);

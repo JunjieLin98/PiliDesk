@@ -10,6 +10,7 @@ import 'package:PiliPlus/common/widgets/image_grid/image_grid_view.dart'
     show ImageGridView, ImageModel;
 import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/http/network_security.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/pages/common/slide/common_slide_page.dart';
 import 'package:PiliPlus/pages/home/controller.dart';
@@ -82,13 +83,14 @@ List<SettingsModel> get extraSettings => [
         .put(SettingBoxKey.pgcSkipType, value.index)
         .whenComplete(setState),
   ),
-  const SwitchModel(
-    title: '禁用 SSL 证书验证',
-    subtitle: '谨慎开启，禁用容易受到中间人攻击',
-    leading: Icon(Icons.security),
-    needReboot: true,
-    setKey: SettingBoxKey.badCertificateCallback,
-  ),
+  if (!Platform.isWindows)
+    const SwitchModel(
+      title: '禁用 SSL 证书验证',
+      subtitle: '谨慎开启，禁用容易受到中间人攻击',
+      leading: Icon(Icons.security),
+      needReboot: true,
+      setKey: SettingBoxKey.badCertificateCallback,
+    ),
   const SwitchModel(
     title: '使用外部浏览器打开链接',
     leading: Icon(Icons.open_in_browser),
@@ -250,7 +252,7 @@ List<SettingsModel> get extraSettings => [
   const SplitModel(
     normalModel: NormalModel.split(
       title: '设置代理',
-      subtitle: '设置代理 host:port',
+      subtitle: '设置合法主机和端口，无效配置时不会绕过代理',
       leading: Icon(Icons.airplane_ticket_outlined),
     ),
     switchModel: SwitchModel.split(
@@ -509,7 +511,7 @@ void _showProxyDialog(BuildContext context) {
             initialValue: systemProxyHost,
             decoration: const InputDecoration(
               isDense: true,
-              labelText: '请输入Host，使用 . 分割',
+              labelText: '主机名或 IP（不含协议）',
               border: OutlineInputBorder(
                 borderRadius: BorderRadius.all(Radius.circular(6)),
               ),
@@ -539,16 +541,21 @@ void _showProxyDialog(BuildContext context) {
           ),
         ),
         TextButton(
-          onPressed: () {
-            Get.back();
-            GStorage.setting.put(
-              SettingBoxKey.systemProxyHost,
+          onPressed: () async {
+            final proxy = ProxyEndpoint.tryParse(
               systemProxyHost,
-            );
-            GStorage.setting.put(
-              SettingBoxKey.systemProxyPort,
               systemProxyPort,
             );
+            if (proxy == null) {
+              SmartDialog.showToast('请输入合法的主机名或 IP 和 1–65535 端口');
+              return;
+            }
+            await GStorage.setting.putAll({
+              SettingBoxKey.systemProxyHost: proxy.host,
+              SettingBoxKey.systemProxyPort: proxy.port.toString(),
+            });
+            if (context.mounted) Get.back();
+            SmartDialog.showToast('重启生效');
           },
           child: const Text('确认'),
         ),

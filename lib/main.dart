@@ -10,6 +10,7 @@ import 'package:PiliPlus/common/widgets/scroll_behavior.dart';
 import 'package:PiliPlus/desktop/windows/keys.dart';
 import 'package:PiliPlus/desktop/windows/navigation.dart';
 import 'package:PiliPlus/http/init.dart';
+import 'package:PiliPlus/http/network_security.dart';
 import 'package:PiliPlus/models/common/theme/theme_color_type.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/router/app_pages.dart';
@@ -439,7 +440,11 @@ class _CustomHttpOverrides extends HttpOverrides {
     // ..maxConnectionsPerHost = 32
     /// The default value is 15 seconds.
     //   ..idleTimeout = const Duration(seconds: 15);
-    if (kDebugMode || Pref.badCertificateCallback) {
+    if (ClientNetworkPolicy.permitsUntrustedCertificates(
+      windows: Platform.isWindows,
+      debugMode: kDebugMode,
+      userOptOut: Pref.badCertificateCallback,
+    )) {
       client.badCertificateCallback = (cert, host, port) => true;
     }
     return client;
