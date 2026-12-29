@@ -240,19 +240,35 @@ class LoginPageController extends GetxController
     if (succeeded && !isClosed) onSuccess();
   }
 
-  static String validateCookie(String cookie) {
-    return cookie
-        .split(';')
-        .where((e) {
-          try {
-            Cookie.fromSetCookieValue(e.trim());
-          } catch (_) {
-            return false;
-          }
-          return true;
-        })
-        .join(';');
+  static Map<String, String> parseLoginCookie(String input) {
+    final cookies = <String, String>{};
+    for (final raw in input.split(';')) {
+      final part = raw.trim();
+      if (part.isEmpty) continue;
+      final separator = part.indexOf('=');
+      if (separator <= 0) continue;
+      final name = part.substring(0, separator).trim();
+      final value = part.substring(separator + 1).trim();
+      try {
+        Cookie(name, value);
+      } on ArgumentError {
+        continue;
+      } on FormatException {
+        continue;
+      }
+      if (cookies.containsKey(name) && cookies[name] != value) {
+        throw const FormatException('Conflicting Cookie values');
+      }
+      cookies[name] = value;
+    }
+    return cookies;
   }
+
+  static String validateCookie(String cookie) =>
+      _cookieHeader(parseLoginCookie(cookie));
+
+  static String _cookieHeader(Map<String, String> cookies) =>
+      cookies.entries.map((entry) => '${entry.key}=${entry.value}').join('; ');
 
   // cookie登录
   Future<void> loginByCookie() async {
@@ -261,26 +277,28 @@ class LoginPageController extends GetxController
       return;
     }
     try {
+      final cookies = parseLoginCookie(cookieTextController.text);
+      final uid = int.tryParse(cookies['DedeUserID'] ?? '');
+      if (uid == null ||
+          uid <= 0 ||
+          cookies['SESSDATA']?.isNotEmpty != true ||
+          cookies['bili_jct']?.isNotEmpty != true) {
+        SmartDialog.showToast('登录 Cookie 缺少必要字段');
+        return;
+      }
       final result = await Request().get(
         "/x/member/web/account",
         options: Options(
-          headers: {
-            "cookie": validateCookie(cookieTextController.text),
-          },
-          extra: {'account': AnonymousAccount()},
+          headers: {"cookie": _cookieHeader(cookies)},
+          // A pasted login is an isolated candidate, never the guest session.
+          extra: {'account': const NoAccount()},
         ),
       );
       if (result.data['code'] == 0) {
         try {
           await LoginAccount(
-            cookieJar: BiliCookieJar.fromJson(
-              Map.fromEntries(
-                cookieTextController.text.split(';').map((item) {
-                  final list = item.split('=');
-                  return MapEntry(list.first, list.skip(1).join());
-                }),
-              ),
-            ),
+            // Save the exact same values that were validated by the server.
+            cookieJar: BiliCookieJar.fromJson(cookies),
           ).onChange();
           if (!Accounts.main.isLogin) await switchAccountDialog(Get.context!);
           SmartDialog.showToast('登录成功');
@@ -351,8 +369,9 @@ class LoginPageController extends GetxController
       // 与 status=2 不同：这里走 /x/safecenter/sec/verify 验证短信，再用
       // /x/passport-login/web/exchange_cookie 换登录 cookie（无需 request_id/source）。
       if (data['status'] == 1) {
-        final String? riskUrl =
-            data['url'] is String ? (data['url'] as String) : null;
+        final String? riskUrl = data['url'] is String
+            ? (data['url'] as String)
+            : null;
         if (riskUrl == null || riskUrl.isEmpty) {
           SmartDialog.showToast('风控验证地址为空，请尝试扫码或 Cookie 登录');
           return;
@@ -360,8 +379,7 @@ class LoginPageController extends GetxController
         final Uri riskUri = Uri.parse(riskUrl);
         final String? tmpToken = riskUri.queryParameters['tmp_token'];
         final String scene = riskUri.queryParameters['scene'] ?? 'secLogin';
-        final String source =
-            riskUri.queryParameters['source'] ?? 'main_web';
+        final String source = riskUri.queryParameters['source'] ?? 'main_web';
         final String goUrl = riskUri.queryParameters['gourl'] ?? '';
         if (tmpToken == null || tmpToken.isEmpty) {
           SmartDialog.showToast('风控验证参数缺失，请尝试扫码或 Cookie 登录');

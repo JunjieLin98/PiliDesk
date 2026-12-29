@@ -110,7 +110,15 @@ abstract final class ApiType {
     },
   };
 
+  // These exchange endpoints issue credentials for a new login. They must
+  // never use a persistent or shared guest cookie jar.
+  static const isolatedLoginApi = {
+    Api.safeCenterSecVerify,
+    Api.webExchangeCookie,
+  };
+
   static const loginApi = {
+    ...isolatedLoginApi,
     Api.getTVCode,
     Api.qrcodePoll,
     Api.getCaptcha,

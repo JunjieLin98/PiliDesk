@@ -514,6 +514,7 @@ abstract final class LoginHttp {
       Api.safeCenterSecVerify,
       data: data,
       options: Options(
+        extra: {'account': const NoAccount()},
         contentType: Headers.formUrlEncodedContentType,
         headers: {"Referer": "https://passport.bilibili.com/"},
       ),
@@ -544,6 +545,10 @@ abstract final class LoginHttp {
       Api.webExchangeCookie,
       data: data,
       options: Options(
+        extra: {'account': const NoAccount()},
+        followRedirects: false,
+        validateStatus: (status) =>
+            status != null && status >= 200 && status < 400,
         contentType: Headers.formUrlEncodedContentType,
         responseType: ResponseType.plain,
         headers: {"Referer": "https://passport.bilibili.com/"},

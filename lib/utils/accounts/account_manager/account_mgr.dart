@@ -232,7 +232,10 @@ class AccountManager extends Interceptor {
     }
   }
 
-  static Account _findAccount(String path) => ApiType.loginApi.contains(path)
+  static Account _findAccount(String path) =>
+      ApiType.isolatedLoginApi.contains(path)
+      ? const NoAccount()
+      : ApiType.loginApi.contains(path)
       ? AnonymousAccount()
       : Accounts.get(
           AccountType.values.firstWhere(
