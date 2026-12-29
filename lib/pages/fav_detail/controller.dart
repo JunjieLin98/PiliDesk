@@ -37,11 +37,19 @@ mixin BaseFavController
       resources: '$id:$type',
       delIds: mediaId.toString(),
     );
+    if (isClosed) return;
     if (res.isSuccess) {
-      loadingState
-        ..value.data!.removeAt(index)
-        ..refresh();
-      updateCount?.call(1);
+      final list = loadingState.value.dataOrNull;
+      if (list != null) {
+        final currentIndex = list.indexWhere(
+          (item) => item.id == id && item.type == type,
+        );
+        if (currentIndex != -1) {
+          list.removeAt(currentIndex);
+          loadingState.refresh();
+          updateCount?.call(1);
+        }
+      }
       SmartDialog.showToast('取消收藏');
     } else {
       res.toast();
@@ -55,16 +63,24 @@ mixin BaseFavController
       title: const Text('提示'),
       content: const Text('确认删除所选收藏吗？'),
       onConfirm: () async {
-        final removeList = allChecked.toSet();
+        if (isClosed) return;
+        final keys = loadingState.value.dataOrNull
+            ?.where(
+              (item) => item.checked && item.id != null && item.type != null,
+            )
+            .map((item) => (item.id, item.type))
+            .toSet();
+        if (keys == null || keys.isEmpty) return;
         final res = await FavHttp.favVideo(
-          resources: removeList
-              .map((item) => '${item.id}:${item.type}')
-              .join(','),
+          resources: keys.map((key) => '${key.$1}:${key.$2}').join(','),
           delIds: mediaId.toString(),
         );
+        if (isClosed) return;
         if (res.isSuccess) {
-          updateCount?.call(removeList.length);
-          afterDelete(removeList);
+          final removed = removeCurrentWhere(
+            (item) => keys.contains((item.id, item.type)),
+          );
+          if (removed.isNotEmpty) updateCount?.call(removed.length);
           SmartDialog.showToast('取消收藏');
         } else {
           res.toast();
@@ -195,11 +211,25 @@ class FavDetailController
     }
   }
 
+  Timer? _cleanReloadTimer;
+
+  @override
+  void onClose() {
+    _cleanReloadTimer?.cancel();
+    _cleanReloadTimer = null;
+    super.onClose();
+  }
+
   Future<void> cleanFav() async {
     final res = await FavHttp.cleanFav(mediaId: mediaId);
+    if (isClosed) return;
     if (res.isSuccess) {
       SmartDialog.showToast('清除成功');
-      Timer(const Duration(milliseconds: 200), onReload);
+      _cleanReloadTimer?.cancel();
+      _cleanReloadTimer = Timer(const Duration(milliseconds: 200), () {
+        _cleanReloadTimer = null;
+        if (!isClosed) onReload();
+      });
     } else {
       res.toast();
     }

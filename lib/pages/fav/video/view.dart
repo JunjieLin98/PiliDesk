@@ -61,6 +61,7 @@ class _FavVideoPageState extends State<FavVideoPage>
                     heroTag: heroTag,
                     item: item,
                     onTap: () async {
+                      final openedId = item.id;
                       final res = await Get.toNamed(
                         '/favDetail',
                         arguments: item,
@@ -69,10 +70,17 @@ class _FavVideoPageState extends State<FavVideoPage>
                           'mediaId': item.id.toString(),
                         },
                       );
-                      if (res == true) {
-                        _favController.loadingState
-                          ..value.data!.removeAt(index)
-                          ..refresh();
+                      if (!mounted || _favController.isClosed || res != true) {
+                        return;
+                      }
+                      final list = _favController.loadingState.value.dataOrNull;
+                      if (list == null) return;
+                      final currentIndex = list.indexWhere(
+                        (folder) => folder.id == openedId,
+                      );
+                      if (currentIndex != -1) {
+                        list.removeAt(currentIndex);
+                        _favController.loadingState.refresh();
                       }
                     },
                   );

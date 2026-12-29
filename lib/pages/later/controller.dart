@@ -31,14 +31,20 @@ mixin BaseLaterController
       title: const Text('提示'),
       content: const Text('确认删除所选稍后再看吗？'),
       onConfirm: () async {
-        final removeList = allChecked.toSet();
+        if (isClosed) return;
+        final ids = loadingState.value.dataOrNull
+            ?.where((item) => item.checked)
+            .map((item) => item.aid)
+            .whereType<int>()
+            .toSet();
+        if (ids == null || ids.isEmpty) return;
         SmartDialog.showLoading(msg: '请求中');
         final res = await UserHttp.toViewDel(
-          aids: removeList.map((item) => item.aid).join(','),
+          aids: ids.join(','),
         );
-        if (res.isSuccess) {
-          updateCount?.call(removeList.length);
-          afterDelete(removeList);
+        if (!isClosed && res.isSuccess) {
+          final removed = removeCurrentWhere((item) => ids.contains(item.aid));
+          if (removed.isNotEmpty) updateCount?.call(removed.length);
         }
         SmartDialog.dismiss();
       },
@@ -64,10 +70,13 @@ mixin BaseLaterController
             onPressed: () async {
               Get.back();
               final res = await UserHttp.toViewDel(aids: aid);
-              if (res.isSuccess) {
-                loadingState
-                  ..value.data!.removeAt(index)
-                  ..refresh();
+              if (isClosed || !res.isSuccess) return;
+              final list = loadingState.value.dataOrNull;
+              if (list == null) return;
+              final currentIndex = list.indexWhere((item) => item.aid == aid);
+              if (currentIndex != -1) {
+                list.removeAt(currentIndex);
+                loadingState.refresh();
                 updateCount?.call(1);
               }
             },

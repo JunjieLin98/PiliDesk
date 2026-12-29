@@ -108,24 +108,34 @@ mixin CommonMultiSelectMixin<T extends MultiSelectData>
 
 mixin DeleteItemMixin<R, T extends MultiSelectData>
     on CommonListController<R, T>, CommonMultiSelectMixin<T> {
-  Future<void> afterDelete(Set<T> removeList) async {
-    final list = loadingState.value.data!;
-    if (removeList.length == list.length) {
-      list.clear();
-    } else if (removeList.length == 1) {
-      list.remove(removeList.first);
-    } else {
-      list.removeWhere(removeList.contains);
+  /// Reconcile against the current list, not a pre-request index or size.
+  /// Return only the rows actually removed so counts cannot be decremented twice.
+  List<T> removeCurrentWhere(bool Function(T) matches) {
+    if (isClosed) return [];
+    final list = loadingState.value.dataOrNull;
+    if (list == null) return [];
+    final removed = <T>[];
+    list.removeWhere((item) {
+      if (!matches(item)) return false;
+      removed.add(item);
+      return true;
+    });
+    if (removed.isEmpty) return removed;
+    if (enableMultiSelect.value) {
+      rxCount.value = list.where((item) => item.checked).length;
+      if (rxCount.value == 0) enableMultiSelect.value = false;
+      allSelected?.value = list.isNotEmpty && rxCount.value == list.length;
     }
     if (list.isNotEmpty || isEnd) {
       loadingState.refresh();
     } else {
       onReload();
     }
-    if (enableMultiSelect.value) {
-      rxCount.value = 0;
-      enableMultiSelect.value = false;
-    }
+    return removed;
+  }
+
+  Future<void> afterDelete(Set<T> removeList) async {
+    removeCurrentWhere(removeList.contains);
   }
 }
 
