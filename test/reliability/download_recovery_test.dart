@@ -34,6 +34,12 @@ class _Adapter implements HttpClientAdapter {
   final transfers = <RequestOptions>[];
   final delayed = Completer<void>();
   Future<void> Function()? beforeMedia;
+  String query = '';
+  String host = 'fixture.invalid';
+  String folder = '';
+  int codecId = 7;
+  String codecName = 'avc1.640028';
+  bool truncatedMp4 = false;
   bool blockFirst = false;
   bool segmented = false;
   bool noAudio = false;
@@ -48,16 +54,28 @@ class _Adapter implements HttpClientAdapter {
     Future<void>? cancel,
   ) async {
     if (req.path.endsWith('.sub')) return subtitle!(req);
-    if (req.path.endsWith('.bin')) {
+    if (req.uri.path.endsWith('.bin')) {
       transfers.add(req);
       await beforeMedia?.call();
-      final video = req.path.endsWith('video.bin');
+      final video = req.uri.path.endsWith('video.bin');
+      if (truncatedMp4) return ResponseBody.fromBytes([1, 2], 200, headers: {});
       if (stallVideo && video) {
         return ResponseBody(
           pausedStream.stream,
           200,
           headers: {
             'content-length': ['4'],
+            'etag': ['"strong"'],
+          },
+        );
+      }
+      if (req.headers['range'] == 'bytes=4-') {
+        return ResponseBody.fromBytes(
+          [],
+          416,
+          headers: {
+            'content-range': ['bytes */4'],
+            'etag': ['"strong"'],
           },
         );
       }
@@ -92,10 +110,10 @@ class _Adapter implements HttpClientAdapter {
           'codecs': ['avc1.640028'],
         },
       ],
-      if (segmented) ...{
+      if (segmented || truncatedMp4) ...{
         'format': 'mp4',
         'durl': [
-          for (final name in ['video', 'next'])
+          for (final name in ['video', if (segmented) 'next'])
             {
               'url': 'https://fixture.invalid/$cid/$name.bin',
               'length': 30000,
@@ -108,9 +126,9 @@ class _Adapter implements HttpClientAdapter {
           'video': [
             {
               'id': code,
-              'codecs': 'avc1.640028',
-              'base_url': 'https://fixture.invalid/$cid/video.bin',
-              'codecid': 7,
+              'codecs': codecName,
+              'base_url': 'https://$host/$cid/${folder}video.bin$query',
+              'codecid': codecId,
             },
           ],
           if (!noAudio)
@@ -118,7 +136,7 @@ class _Adapter implements HttpClientAdapter {
               {
                 'id': 30280,
                 'codecs': 'mp4a.40.2',
-                'base_url': 'https://fixture.invalid/$cid/audio.bin',
+                'base_url': 'https://$host/$cid/audio.bin$query',
               },
             ],
         },
@@ -873,5 +891,159 @@ void main() {
       expect(record.existsSync(), isTrue);
     },
     skip: !Platform.isWindows,
+  );
+
+  for (final variant in [
+    'signature',
+    'codec-profile',
+    'selector',
+    'origin',
+    'codec',
+    'path',
+    'unknown',
+  ]) {
+    test(
+      'resumption binds signed media to the same representation: $variant',
+      () async {
+        final a = await add(51);
+        adapter
+          ..stallVideo = true
+          ..noAudio = true
+          ..query = '?deadline=1&upsig=oldsecret&format=hdr';
+        await service.queueDownload(a);
+        await _until(() => adapter.pausedStream.hasListener);
+        final file = File(FileSource.fromEntry(a).videoSource);
+        final receipt = File('${file.path}.pilidesk-range.json');
+        adapter.pausedStream.add(Uint8List.fromList([1, 2]));
+        await _until(() => file.existsSync() && file.lengthSync() == 2);
+        await service.cancelDownload(isDelete: false, downloadNext: false);
+        expect(receipt.existsSync(), isTrue);
+        expect(await receipt.readAsString(), isNot(contains('oldsecret')));
+        final indexBefore = await File('${file.parent.path}/index.json')
+            .readAsString();
+        final old = adapter;
+        adapter = _Adapter()
+          ..noAudio = true
+          ..query = '?deadline=2&upsig=newsecret&format=hdr';
+        switch (variant) {
+          case 'origin':
+            adapter.host = 'other.invalid';
+          case 'selector':
+            adapter.query = '?deadline=2&upsig=newsecret&format=sdr';
+          case 'codec':
+            adapter
+              ..query = old.query
+              ..codecId = 12;
+          case 'codec-profile':
+            adapter.codecName = 'avc1.640032';
+          case 'path':
+            adapter.folder = 'new-file';
+          case 'unknown':
+            adapter.query += '&part=7';
+        }
+        Request.dio.httpClientAdapter = adapter;
+        await service.queueDownload(a);
+        await _until(() => !a.status.isDownloading);
+        expect(a.isCompleted, isTrue);
+        final request = adapter.transfers.single;
+        final same = variant == 'signature';
+        expect(request.headers['if-range'], same ? '"strong"' : isNull);
+        expect(request.headers['range'], same ? 'bytes=2-' : isNull);
+        expect(request.uri.toString(), endsWith(adapter.query));
+        expect(indexBefore, isNot(contains('oldsecret')));
+        expect(await file.readAsBytes(), [1, 2, 3, 4]);
+        expect(receipt.existsSync(), isFalse);
+        unawaited(old.pausedStream.close());
+      },
+    );
+  }
+
+  test('DASH receipts survive a blocked metadata commit until both 416 proofs are durable', () async {
+    final a = await add(52);
+    adapter
+      ..query = '?deadline=1&upsig=first'
+      ..stallVideo = true;
+    await service.queueDownload(a);
+    await _until(() => adapter.pausedStream.hasListener);
+    final dir = Directory(a.entryDirPath);
+    final record = File.fromUri(dir.uri.resolve('entry.json'));
+    final handle = await record.open();
+    try {
+      adapter.pausedStream.add(Uint8List.fromList([1, 2, 3, 4]));
+      await adapter.pausedStream.close();
+      await _until(() => a.status == DownloadStatus.failDownload);
+    } finally {
+      await handle.close();
+    }
+    final source = FileSource.fromEntry(a);
+    final receipts = [
+      source.videoSource,
+      source.audioSource!,
+    ].map((e) => File('$e.pilidesk-range.json'));
+    expect(receipts.every((f) => f.existsSync()), isTrue);
+    expect(
+      (await service.readEntryMetadata(a.entryDirPath))?['is_completed'],
+      isFalse,
+    );
+    adapter = _Adapter()..query = '?deadline=2&upsig=second';
+    Request.dio.httpClientAdapter = adapter;
+    await service.queueDownload(a);
+    await _until(() => !a.status.isDownloading);
+    expect(a.isCompleted, isTrue);
+    expect(adapter.transfers, hasLength(2));
+    for (final req in adapter.transfers) {
+      expect(req.headers['range'], 'bytes=4-');
+      expect(req.headers['if-range'], '"strong"');
+    }
+    expect(receipts.any((f) => f.existsSync()), isFalse);
+    expect(await File(source.videoSource).readAsBytes(), [1, 2, 3, 4]);
+    expect(await File(source.audioSource!).readAsBytes(), [1, 2, 3, 4]);
+  }, skip: !Platform.isWindows);
+
+  test(
+    'a locked stale receipt preserves both the old prefix and receipt',
+    () async {
+      final a = await add(53);
+      adapter.noAudio = true;
+      a.mediaType = 2;
+      final file = File(FileSource.fromEntry(a).videoSource);
+      await file.create(recursive: true);
+      await file.writeAsBytes([88, 89]);
+      final receipt = File('${file.path}.pilidesk-range.json');
+      await receipt.writeAsString('{}');
+      final handle = await receipt.open();
+      try {
+        await service.queueDownload(a);
+        await _until(() => a.status == DownloadStatus.failDownload);
+        expect(await file.readAsBytes(), [88, 89]);
+        expect(await receipt.readAsString(), '{}');
+        expect(
+          file.parent.listSync().where(
+            (e) => e.path.contains('.pilidesk-range-'),
+          ),
+          isEmpty,
+        );
+      } finally {
+        await handle.close();
+      }
+      await service.queueDownload(a);
+      await _until(() => a.isCompleted);
+      expect(await file.readAsBytes(), [1, 2, 3, 4]);
+      expect(receipt.existsSync(), isFalse);
+    },
+    skip: !Platform.isWindows,
+  );
+
+  test(
+    'known MP4 track size rejects truncated EOF with no Content-Length',
+    () async {
+      final a = await add(54);
+      adapter.truncatedMp4 = true;
+      await service.queueDownload(a);
+      await _until(() => !a.status.isDownloading);
+      expect(adapter.transfers, hasLength(1));
+      expect(a.status, DownloadStatus.failDownload);
+      expect(a.isCompleted, isFalse);
+    },
   );
 }

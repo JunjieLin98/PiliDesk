@@ -10,10 +10,13 @@ import 'package:PiliPlus/utils/extension/file_ext.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kDebugMode, debugPrint;
 
 class DownloadManager {
   final String url;
   final String path;
+  final String? trackKey;
+  final int? expectedLength;
   final void Function(int, int)? onReceiveProgress;
   final void Function([Object? error]) onDone;
   // A directory can change hands while the CDN is resolving the request.
@@ -39,17 +42,89 @@ class DownloadManager {
     required this.onReceiveProgress,
     required this.onDone,
     this.beforeWrite,
+    this.trackKey,
+    this.expectedLength,
   }) {
     task = _start();
   }
 
   static final _contentRange = RegExp(r'^bytes ([0-9]+)-([0-9]+)/([0-9]+)$');
   static final _unsatisfiedRange = RegExp(r'^bytes \*/([0-9]+)$');
-  static final _strongEtag = RegExp(r'^"[^"\r\n]*"$');
+  static final _strongEtag = RegExp(r'^"[\x21\x23-\x7e\x80-\xff]+"$');
+
+  // Only a service-selected track can opt in to rotating signed URLs. Preserve
+  // the exact origin, path, query order, duplicate fields and unknown options.
+  // This digest is never substituted for the URL passed to Dio.
+  String? _representationDigest(String requestUrl) {
+    if (trackKey == null) return null;
+    final split = requestUrl.indexOf('?');
+    final resource = split < 0 ? requestUrl : requestUrl.substring(0, split);
+    final fields = split < 0
+        ? const <String>[]
+        : requestUrl.substring(split + 1).split('&').where((part) {
+            final name = part.split('=').first;
+            return !const {
+              'deadline',
+              'upsig',
+              'wsTime',
+              'wsSecret',
+            }.contains(name);
+          }).toList();
+    return sha256
+        .convert(utf8.encode(jsonEncode([trackKey, resource, fields])))
+        .toString();
+  }
+
+  // Stage and flush a replacement before touching the old prefix. Invalidate
+  // its receipt before truncating, then rename only after the new file is empty.
+  Future<void> _restart(
+    File file,
+    File receipt,
+    Map<String, Object>? proof,
+  ) async {
+    Directory? staging;
+    File? pending;
+    try {
+      if (!file.parent.existsSync()) await file.parent.create(recursive: true);
+      if (proof != null) {
+        staging = await file.parent.createTemp('.pilidesk-range-');
+        pending = File.fromUri(staging.uri.resolve('receipt'));
+        await pending.writeAsString(jsonEncode(proof), flush: true);
+      }
+      _checkCancelled();
+      if (receipt.existsSync()) await receipt.delete();
+      _checkCancelled();
+      await file.writeAsBytes(const <int>[], flush: true);
+      if (pending != null) await pending.rename(receipt.path);
+    } finally {
+      await staging?.tryDel(recursive: true);
+    }
+  }
+
+  // Each manager owns its receipt until the service's entry.json replacement.
+  // A locked cleanup must not undo an already published download.
+  Future<void> releaseReceipt() async {
+    final receipt = File('$path.pilidesk-range.json');
+    for (var attempt = 0; attempt < 4; attempt++) {
+      try {
+        if (receipt.existsSync()) await receipt.delete();
+        return;
+      } on FileSystemException catch (error) {
+        if (attempt == 3) {
+          if (kDebugMode) {
+            debugPrint('Resume receipt retained: ${error.osError?.errorCode}');
+          }
+          return;
+        }
+        await Future<void>.delayed(Duration(milliseconds: 20 << attempt));
+      }
+    }
+  }
 
   Future<({String etag, int total})?> _readResume(
     File receipt,
     String uriDigest,
+    String? representation,
     int length,
   ) async {
     if (length <= 0 || !receipt.existsSync()) return null;
@@ -57,11 +132,15 @@ class DownloadManager {
       final map = jsonDecode(await receipt.readAsString());
       final etag = map['etag'];
       final total = map['total'];
-      if (map['uriDigest'] == uriDigest &&
+      final matches = map.containsKey('representation')
+          ? representation != null && map['representation'] == representation
+          : map['uriDigest'] == uriDigest;
+      if (matches &&
           etag is String &&
           _strongEtag.hasMatch(etag) &&
           total is int &&
-          total >= length) {
+          total >= length &&
+          (expectedLength == null || total == expectedLength)) {
         return (etag: etag, total: total);
       }
     } catch (_) {
@@ -80,7 +159,8 @@ class DownloadManager {
     final receipt = File('$path.pilidesk-range.json');
     final requestUrl = url.http2https;
     final uriDigest = sha256.convert(utf8.encode(requestUrl)).toString();
-    IOSink? sink;
+    final representation = _representationDigest(requestUrl);
+    RandomAccessFile? sink;
     ResponseBody? unconsumed;
     Object? failure;
 
@@ -99,7 +179,12 @@ class DownloadManager {
 
     try {
       final existing = file.existsSync() ? await file.length() : 0;
-      var resume = await _readResume(receipt, uriDigest, existing);
+      var resume = await _readResume(
+        receipt,
+        uriDigest,
+        representation,
+        existing,
+      );
       var start = resume == null ? 0 : existing;
 
       // One bounded full restart when a server does not establish continuity.
@@ -115,11 +200,12 @@ class DownloadManager {
             extra: {'account': const NoAccount()},
             headers: {
               'referer': HttpString.baseUrl,
-              'range': 'bytes=$start-',
+              if (start > 0 || attempt > 0) 'range': 'bytes=$start-',
               'accept-encoding': 'identity',
               if (resume != null) 'if-range': resume.etag,
             },
             responseType: ResponseType.stream,
+            receiveTimeout: const Duration(seconds: 30),
             validateStatus: (status) =>
                 status == 200 || status == 206 || status == 416,
           ),
@@ -172,7 +258,7 @@ class DownloadManager {
               advertised == resume.total &&
               await file.length() == existing) {
             _checkCancelled();
-            await receipt.tryDel();
+            if (trackKey == null) await releaseReceipt();
             _checkCancelled();
             onReceiveProgress?.call(existing, existing);
             _checkCancelled();
@@ -201,33 +287,35 @@ class DownloadManager {
 
         final append = isPartial && start > 0;
         var received = append ? start : 0;
-        final expectedTotal = isPartial ? total! : (length < 0 ? null : length);
-        // Do not replace existing bytes or their receipt until headers are valid.
+        final advertised = isPartial ? total! : (length < 0 ? null : length);
+        if (expectedLength != null &&
+            advertised != null &&
+            advertised != expectedLength) {
+          throw const FormatException(
+            'Media length does not match selected track',
+          );
+        }
+        final expectedTotal = advertised ?? expectedLength;
         if (!append) {
-          if (receipt.existsSync()) await receipt.delete();
-          if (!file.existsSync()) await file.create(recursive: true);
-          // Truncate first, before associating a new representation receipt.
-          _checkCancelled();
-          await file.writeAsBytes(const <int>[]);
-          if (expectedTotal != null &&
-              etag != null &&
-              _strongEtag.hasMatch(etag)) {
-            await receipt.writeAsString(
-              jsonEncode({
-                'uriDigest': uriDigest,
-                'etag': etag,
-                'total': expectedTotal,
-              }),
-              flush: true,
-            );
-          }
+          await _restart(
+            file,
+            receipt,
+            expectedTotal != null && etag != null && _strongEtag.hasMatch(etag)
+                ? {
+                    'uriDigest': uriDigest,
+                    'representation': ?representation,
+                    'etag': etag,
+                    'total': expectedTotal,
+                  }
+                : null,
+          );
         } else if (await file.length() != received) {
           await discardUnconsumed();
           throw const FormatException('Partial file changed while resuming');
         }
 
         _checkCancelled();
-        sink = file.openWrite(
+        sink = await file.open(
           mode: append ? FileMode.writeOnlyAppend : FileMode.writeOnly,
         );
         // On a verified resume the first durable bytes already belong to
@@ -242,7 +330,8 @@ class DownloadManager {
             if (receipt.existsSync()) await receipt.delete();
             throw const FormatException('Response exceeds expected byte count');
           }
-          sink.add(chunk);
+          // Await each write so a slow volume can backpressure the response.
+          await sink.writeFrom(chunk);
           received += chunk.length;
           final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
           if (lastUpdate != now) {
@@ -250,6 +339,7 @@ class DownloadManager {
             onReceiveProgress?.call(received, expectedTotal ?? 0);
           }
         }
+        await sink.flush();
         await sink.close();
         sink = null;
         _checkCancelled();
@@ -262,12 +352,8 @@ class DownloadManager {
             'File byte count does not match response',
           );
         }
-        if (receipt.existsSync()) await receipt.tryDel();
+        if (trackKey == null) await releaseReceipt();
         _checkCancelled();
-        if (expectedTotal == null) {
-          onReceiveProgress?.call(0, received);
-          _checkCancelled();
-        }
         onReceiveProgress?.call(received, expectedTotal ?? received);
         _checkCancelled();
         _completedBytes = received;

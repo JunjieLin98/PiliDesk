@@ -861,6 +861,53 @@ class DownloadService extends GetxService {
     return false;
   }
 
+  // The local index is descriptive only. A retry always obtains fresh signed
+  // URLs. Keeping them out of index.json also keeps transport credentials local
+  // to the request that needs them.
+  static Map<String, dynamic> _offlineIndex(BiliDownloadMediaInfo media) {
+    final index = media.toJson();
+    for (final key in ['video', 'audio', 'segment_list']) {
+      if (index[key] case final List streams) {
+        for (final stream in streams.cast<Map<String, dynamic>>()) {
+          if (stream.containsKey('base_url')) stream['base_url'] = '';
+          if (stream.containsKey('url')) stream['url'] = '';
+          stream.remove('backup_url');
+        }
+      }
+    }
+    return index;
+  }
+
+  // Equal CIDs or quality labels alone are insufficient. Bind each receipt
+  // to the logical track and its selected encoding as well as the resource.
+  static String _trackKey(
+    BiliDownloadEntryInfo entry,
+    BiliDownloadMediaInfo media, {
+    required bool secondary,
+  }) {
+    final Object format;
+    switch (media) {
+      case Type2():
+        final file = secondary ? media.audio!.first : media.video.first;
+        format = file.toJson()
+          ..remove('base_url')
+          ..remove('backup_url');
+      case Type1():
+        final segment = media.segmentList.single;
+        format = [media.format, media.quality, segment.order, segment.bytes];
+      case None():
+        throw DownloadStatus.failPlayUrl;
+    }
+    return jsonEncode([
+      entry.avid,
+      entry.bvid,
+      entry.cid,
+      entry.mediaType,
+      entry.audioOnly || secondary ? 'audio' : 'video',
+      format,
+    ]);
+  }
+
   Future<void> _startDownload(_Transfer run) async {
     final entry = run.entry;
     try {
@@ -891,7 +938,10 @@ class DownloadService extends GetxService {
         if (!dir.existsSync()) await dir.create();
         if (!run.valid) return;
         final index = File(path.join(dir.path, _indexFile));
-        await index.writeAsString(jsonEncode(media.toJson()), flush: true);
+        await index.writeAsString(
+          jsonEncode(_offlineIndex(media)),
+          flush: true,
+        );
       });
       if (!run.valid) return;
       await Future.wait([
@@ -934,6 +984,10 @@ class DownloadService extends GetxService {
 
       run.video = DownloadManager(
         beforeWrite: checkTarget,
+        trackKey: _trackKey(entry, media, secondary: false),
+        expectedLength: media is Type1 && media.segmentList.single.bytes > 0
+            ? media.segmentList.single.bytes
+            : null,
         url: url,
         path: path.join(dir.path, name),
         onReceiveProgress: (received, total) =>
@@ -943,6 +997,7 @@ class DownloadService extends GetxService {
       if (audio != null) {
         run.audio = DownloadManager(
           beforeWrite: checkTarget,
+          trackKey: _trackKey(entry, media, secondary: true),
           url: audio,
           path: path.join(dir.path, PathUtils.audioNameType2),
           onReceiveProgress: null,
@@ -1017,7 +1072,7 @@ class DownloadService extends GetxService {
     bool creating = false,
     Map<String, dynamic>? updates,
     VoidCallback? beforeCommit,
-    VoidCallback? onCommit,
+    FutureOr<void> Function()? onCommit,
   }) {
     final owner = _owner(entry);
     final target = File(path.join(entry.entryDirPath, _entryFile));
@@ -1062,7 +1117,7 @@ class DownloadService extends GetxService {
       }
       // Publish the in-memory result in the same critical section as the
       // replacement. Later writers must always see the certified status.
-      if (owner.valid) onCommit?.call();
+      if (owner.valid && onCommit != null) await onCommit();
     });
   }
 
@@ -1121,7 +1176,11 @@ class DownloadService extends GetxService {
               run.video!.verifyCompletedFile();
               run.audio?.verifyCompletedFile();
             },
-            onCommit: () {
+            onCommit: () async {
+              await Future.wait([
+                run.video!.releaseReceipt(),
+                if (run.audio != null) run.audio!.releaseReceipt(),
+              ]);
               _active = null;
               run.video = run.audio = null;
               entry

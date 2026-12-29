@@ -227,6 +227,7 @@ class Type2File {
   final List<String>? backupUrl;
   final int bandwidth;
   final int codecid;
+  final String? codecs;
   int size;
   final String md5;
   final bool noRexcode;
@@ -241,6 +242,7 @@ class Type2File {
     this.backupUrl,
     required this.bandwidth,
     required this.codecid,
+    this.codecs,
     required this.size,
     required this.md5,
     required this.noRexcode,
@@ -256,6 +258,7 @@ class Type2File {
     backupUrl: (json['backup_url'] as List<dynamic>?)?.fromCast(),
     bandwidth: json['bandwidth'] as int,
     codecid: json['codecid'] as int,
+    codecs: json['codecs'] as String?,
     size: json['size'] as int,
     md5: json['md5'] as String,
     noRexcode: json['no_rexcode'] as bool,
@@ -271,6 +274,7 @@ class Type2File {
     'backup_url': ?backupUrl,
     'bandwidth': bandwidth,
     'codecid': codecid,
+    'codecs': ?codecs,
     'size': size,
     'md5': md5,
     'no_rexcode': noRexcode,
