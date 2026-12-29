@@ -157,6 +157,7 @@ class WindowsPlaybackState extends State<WindowsPlayback> {
         !mounted ||
         widget.fullScreen ||
         ModalRoute.isCurrentOf(context) != true ||
+        !WindowsKeys.routeActive(context) ||
         WindowsKeys.editing) {
       return KeyEventResult.ignored;
     }

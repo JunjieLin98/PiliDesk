@@ -10,6 +10,7 @@ import 'package:PiliPlus/common/widgets/view_insets_safe_area.dart';
 import 'package:PiliPlus/common/widgets/view_safe_area.dart';
 import 'package:PiliPlus/common/widgets/view_sliver_safe_area.dart';
 import 'package:PiliPlus/http/loading_state.dart';
+import 'package:PiliPlus/desktop/windows/keys.dart';
 import 'package:PiliPlus/models_new/search/search_rcmd/data.dart';
 import 'package:PiliPlus/pages/search/controller.dart';
 import 'package:PiliPlus/pages/search/widgets/hot_keyword.dart';
@@ -88,8 +89,12 @@ class _SearchPageState extends State<SearchPage> {
     if (!Platform.isWindows) return page;
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-            _searchController.searchFocusNode.requestFocus,
+        WindowsRouteShortcut(
+          LogicalKeyboardKey.keyK,
+          control: true,
+          editorAllowed: _searchController.searchFocusNode,
+          routeActive: () => WindowsKeys.routeActive(context),
+        ): _searchController.searchFocusNode.requestFocus,
       },
       child: Focus(child: page),
     );

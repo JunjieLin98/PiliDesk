@@ -9,35 +9,6 @@ typedef DesktopLink = ({
   VoidCallback onTap,
 });
 
-// Decline the binding itself while editing. A no-op CallbackShortcuts
-// callback would still consume the key before the Windows IME can see it.
-class _NavigationKey extends SingleActivator {
-  const _NavigationKey.search(this.search)
-    : super(LogicalKeyboardKey.keyK, control: true, includeRepeats: false);
-  const _NavigationKey.back()
-    : search = null,
-      super(LogicalKeyboardKey.arrowLeft, alt: true, includeRepeats: false);
-  final FocusNode? search;
-  @override
-  bool accepts(KeyEvent event, HardwareKeyboard state) =>
-      super.accepts(event, state) &&
-      !WindowsKeys.composing &&
-      (!WindowsKeys.editing || search?.hasFocus == true);
-}
-
-class _RefreshKey extends SingleActivator {
-  const _RefreshKey(this.mainSearch)
-    : super(LogicalKeyboardKey.f5, includeRepeats: false);
-
-  final FocusNode? mainSearch;
-
-  @override
-  bool accepts(KeyEvent event, HardwareKeyboard state) =>
-      super.accepts(event, state) &&
-      !WindowsKeys.composing &&
-      (!WindowsKeys.editing || mainSearch?.hasFocus == true);
-}
-
 /// Keep the same page subtree mounted as the rail expands and contracts.
 class WindowsShell extends StatefulWidget {
   const WindowsShell({
@@ -205,11 +176,23 @@ class _WindowsShellState extends State<WindowsShell> {
         child: CallbackShortcuts(
           bindings: {
             if (!widget.searchPage)
-              _NavigationKey.search(widget.searchFocus): _focusSearch,
+              WindowsRouteShortcut(
+                LogicalKeyboardKey.keyK,
+                control: true,
+                editorAllowed: widget.searchFocus,
+                routeActive: () => WindowsKeys.routeActive(context),
+              ): _focusSearch,
             if (widget.refresh != null)
-              _RefreshKey(widget.selected >= 0 ? widget.searchFocus : null):
-                  widget.refresh!,
-            const _NavigationKey.back(): () {
+              WindowsRouteShortcut(
+                LogicalKeyboardKey.f5,
+                editorAllowed: widget.selected >= 0 ? widget.searchFocus : null,
+                routeActive: () => WindowsKeys.routeActive(context),
+              ): widget.refresh!,
+            WindowsRouteShortcut(
+              LogicalKeyboardKey.arrowLeft,
+              alt: true,
+              routeActive: () => WindowsKeys.routeActive(context),
+            ): () {
               if (!WindowsKeys.editing && Navigator.canPop(context)) {
                 Navigator.maybePop(context);
               }
