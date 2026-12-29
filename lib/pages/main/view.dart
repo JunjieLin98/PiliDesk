@@ -114,7 +114,9 @@ class _MainAppState extends PopScopeState<MainApp>
     }
     removeObserverMobile(this);
     PiliScheme.listener?.cancel();
-    GStorage.close();
+    if (!Platform.isWindows || !WindowController.instance.isClosing) {
+      GStorage.close();
+    }
     super.dispose();
   }
 

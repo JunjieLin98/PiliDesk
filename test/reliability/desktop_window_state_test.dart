@@ -293,4 +293,23 @@ void main() {
     await tick();
     expectOriginal();
   });
+
+  test(
+    'immediate desktop shutdown flushes the pending move before disposal',
+    () async {
+      window.rectangle = const Rectangle(
+        x: -1000,
+        y: 123,
+        width: 800,
+        height: 600,
+      );
+      window.emit(WindowMovedEvent(windowId: 1, newPosition: window.position));
+      controller.dispose();
+      await GStorage.setting.flush();
+      expect(GStorage.setting.get(SettingBoxKey.windowPosition), [
+        -1000.0,
+        123.0,
+      ]);
+    },
+  );
 }

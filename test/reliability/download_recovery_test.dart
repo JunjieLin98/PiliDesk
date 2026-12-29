@@ -1046,4 +1046,44 @@ void main() {
       expect(a.isCompleted, isFalse);
     },
   );
+
+  test('Windows shutdown drains both files and retries locked pause before storage close', () async {
+    final a = await add(55);
+    adapter.stallVideo = true;
+    await service.queueDownload(a);
+    await _until(() => adapter.pausedStream.hasListener);
+    final video = File(FileSource.fromEntry(a).videoSource);
+    final record = File('${a.entryDirPath}/entry.json');
+    adapter.pausedStream.add(Uint8List.fromList([1, 2]));
+    await _until(
+      () =>
+          video.existsSync() &&
+          video.lengthSync() == 2 &&
+          a.audioDownloadedBytes == 4,
+    );
+    final previous = await record.readAsString();
+    final held = await record.open();
+    try {
+      final one = service.shutdown();
+      expect(service.shutdown(), same(one));
+      await expectLater(one, throwsA(isA<FileSystemException>()));
+      expect(await record.readAsString(), previous);
+      expect(adapter.pausedStream.hasListener, isFalse);
+      expect(a.isCompleted, isFalse);
+    } finally {
+      await held.close();
+    }
+    await service.shutdown();
+    final body =
+        jsonDecode(await record.readAsString()) as Map<String, dynamic>;
+    expect(body['downloaded_bytes'], 2);
+    expect(body['audio_downloaded_bytes'], 4);
+    expect(service.curDownload.value, isNull);
+    expect(video.lengthSync(), 2);
+    final count = adapter.preparations.length;
+    await service.queueDownload(a);
+    expect(adapter.preparations, hasLength(count));
+    expect(await service.deleteDownload(entry: a), isFalse);
+    expect(record.existsSync(), isTrue);
+  }, skip: !Platform.isWindows);
 }

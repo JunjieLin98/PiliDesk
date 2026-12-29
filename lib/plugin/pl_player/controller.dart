@@ -38,6 +38,7 @@ import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/asset_utils.dart';
 import 'package:PiliPlus/utils/desktop/window_controller.dart';
+import 'package:PiliPlus/utils/desktop/windows_shutdown.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/extension/box_ext.dart';
@@ -1419,6 +1420,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   final RxBool volumeIndicator = false.obs;
   Timer? volumeTimer;
   Timer? _volumeSaveTimer;
+  double? _pendingDesktopVolume;
   int get volumeRevision => _volumeIntent;
   bool volumeInterceptEventStream = false;
 
@@ -1514,8 +1516,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       final saved = (Platform.isWindows ? this.volume.value : volume)
           .toPrecision(3);
       _volumeSaveTimer?.cancel();
+      _pendingDesktopVolume = saved;
       _volumeSaveTimer = Timer(const Duration(milliseconds: 200), () {
         _volumeSaveTimer = null;
+        _pendingDesktopVolume = null;
         if (!_isDisposed) setting.put(SettingBoxKey.desktopVolume, saved);
       });
     }
@@ -1836,7 +1840,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
 
     Future<void> send() {
-      return VideoHttp.heartBeat(
+      final sent = VideoHttp.heartBeat(
         aid: aid ?? _aid,
         bvid: bvid ?? _bvid,
         cid: cid ?? this.cid,
@@ -1846,6 +1850,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         subType: pgcType ?? _pgcType,
         videoType: videoType ?? _videoType,
       );
+      // The owning video route already sends the final heartbeat on release.
+      if (_exiting) _trackExit(WindowsShutdown.bestEffortHeartbeat(sent));
+      return sent;
     }
 
     switch (type) {
@@ -1896,6 +1903,36 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     } else {
       return portraitUpMode();
     }
+  }
+
+  bool _exiting = false;
+  static final _draining = <Future<void>>{};
+
+  static void _trackExit(Future<void> task) {
+    _draining.add(task);
+    // Normal route disposals may still be draining when the window closes.
+    task.then<void>(
+      (_) {
+        _draining.remove(task);
+      },
+      onError: (Object _, StackTrace _) {
+        _draining.remove(task);
+      },
+    );
+  }
+
+  static Future<void> shutdown() async {
+    final current = _instance;
+    if (current != null) {
+      current._exiting = current._isCloseAll = true;
+      if (current._pendingDesktopVolume case final saved?) {
+        _trackExit(current.setting.put(SettingBoxKey.desktopVolume, saved));
+      }
+      // This synchronously releases the route, including its local progress
+      // write, and queues handle disposal after any already-issued open/seek.
+      current.dispose();
+    }
+    await Future.wait(_draining.toList());
   }
 
   void onCloseAll() {
@@ -1969,9 +2006,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       debugPrint('dispose player');
     }
     final player = _videoPlayerController;
-    _playback.close(() async {
+    final retiring = _playback.close(() async {
       await player?.dispose();
     });
+    if (Platform.isWindows) _trackExit(retiring);
     _videoPlayerController = null;
     _videoController = null;
     if (identical(_instance, this)) {

@@ -1,10 +1,12 @@
 // 定时关闭服务
 
-import 'dart:async' show Timer;
+import 'dart:async' show Timer, unawaited;
+import 'dart:io' show Platform;
 
 import 'package:PiliPlus/models/common/enum_with_label.dart';
 import 'package:PiliPlus/pages/video/introduction/ugc/widgets/menu_row.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/utils/desktop/window_controller.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
@@ -118,6 +120,10 @@ class ShutdownTimerService {
   }
 
   void _syncProgressAndExit() {
+    if (Platform.isWindows) {
+      unawaited(WindowController.instance.onClose());
+      return;
+    }
     if (PlPlayerController.instance case final player?) {
       final res = player.makeHeartBeat(
         player.position.value,

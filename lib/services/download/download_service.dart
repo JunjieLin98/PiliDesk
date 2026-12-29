@@ -115,26 +115,56 @@ class DownloadService extends GetxService {
     GStorage.setting.put(SettingBoxKey.cachePlayInfo, cachePlayInfo);
   }
 
+  static DownloadService? _started;
+  Future<void>? _shutdown;
+  _Transfer? _pendingPause;
+
+  // Do not instantiate the lazy service (or scan the disk) on first exit.
+  static Future<void> shutdownIfStarted() async {
+    await _started?.shutdown();
+  }
+
   @override
   void onInit() {
     super.onInit();
+    _started = this;
     initDownloadList();
   }
 
   @override
   void onClose() {
+    // GetX's synchronous hook cannot be awaited. The Windows close barrier
+    // awaits shutdown() itself and surfaces any failure to the user.
+    unawaited(shutdown().catchError((Object _) {}));
+    super.onClose();
+  }
+
+  Future<void> shutdown() {
     _closing = true;
-    unawaited(
-      _downloadLock.synchronized(() async {
-        await _stopActive(deleting: false);
+    return _shutdown ??= _downloadLock.synchronized(() async {
+      try {
+        if (_active case final run?) {
+          _pendingPause = run;
+          await _retire(run, deleting: false);
+        }
+        if (_pendingPause case final run?) {
+          if (!await _savePaused(run)) {
+            throw const FileSystemException('Could not save paused download');
+          }
+          _pendingPause = null;
+        }
         for (final entry in downloadList.followedBy(waitDownloadQueue)) {
           _revoke(entry, removed: true);
         }
+        await _entryJsonLock.synchronized(() {});
         flagNotifier.clear();
         curDownload.value = null;
-      }),
-    );
-    super.onClose();
+        if (identical(_started, this)) _started = null;
+      } catch (_) {
+        _shutdown = null;
+        rethrow;
+      }
+    });
   }
 
   void initDownloadList() {
@@ -737,6 +767,7 @@ class DownloadService extends GetxService {
   }
 
   Future<bool> updatePlayInfo(BiliDownloadEntryInfo entry) async {
+    if (_closing) return false;
     final owner = _owner(entry);
     if (!owner.valid) return false;
     try {
@@ -1265,35 +1296,39 @@ class DownloadService extends GetxService {
   Future<bool> _stopActive({required bool deleting}) async {
     final run = _active;
     if (run == null) return false;
-    final entry = run.entry;
     await _retire(run, deleting: deleting);
-    if (!deleting) {
-      try {
-        // UI progress is throttled. Both file sinks have now drained, so
-        // store the actual byte counts, not the last displayed tick.
-        if (run.receivedHeaders && run.video != null) {
-          final bytes = await File(run.video!.path).length();
-          if (entry.totalBytes > 0 && bytes > entry.totalBytes) {
-            throw const FileSystemException('Invalid local download length');
-          }
-          entry.downloadedBytes = bytes;
+    if (!deleting) return _savePaused(run);
+    _status(run.entry, DownloadStatus.pause);
+    return true;
+  }
+
+  Future<bool> _savePaused(_Transfer run) async {
+    final entry = run.entry;
+    try {
+      // UI progress is throttled. Both file sinks have now drained, so
+      // store the actual byte counts, not the last displayed tick.
+      if (run.receivedHeaders && run.video != null) {
+        final bytes = await File(run.video!.path).length();
+        if (entry.totalBytes > 0 && bytes > entry.totalBytes) {
+          throw const FileSystemException('Invalid local download length');
         }
-        if (run.receivedAudioHeaders && run.audio != null) {
-          final bytes = await File(run.audio!.path).length();
-          if (entry.audioTotalBytes > 0 && bytes > entry.audioTotalBytes) {
-            throw const FileSystemException('Invalid local audio length');
-          }
-          entry.audioDownloadedBytes = bytes;
-        }
-        await _updateBiliDownloadEntryJson(entry);
-      } on FileSystemException catch (error) {
-        // Keep both the previous complete file and the retryable queue item.
-        _status(entry, DownloadStatus.failDownload);
-        if (kDebugMode) {
-          debugPrint('Pause not saved: ${error.osError?.errorCode}');
-        }
-        return false;
+        entry.downloadedBytes = bytes;
       }
+      if (run.receivedAudioHeaders && run.audio != null) {
+        final bytes = await File(run.audio!.path).length();
+        if (entry.audioTotalBytes > 0 && bytes > entry.audioTotalBytes) {
+          throw const FileSystemException('Invalid local audio length');
+        }
+        entry.audioDownloadedBytes = bytes;
+      }
+      await _updateBiliDownloadEntryJson(entry);
+    } on FileSystemException catch (error) {
+      // Keep both the previous complete file and the retryable queue item.
+      _status(entry, DownloadStatus.failDownload);
+      if (kDebugMode) {
+        debugPrint('Pause not saved: ${error.osError?.errorCode}');
+      }
+      return false;
     }
     _status(entry, DownloadStatus.pause);
     return true;
@@ -1359,6 +1394,7 @@ class DownloadService extends GetxService {
   }
 
   Future<bool> _deleteEntry(BiliDownloadEntryInfo entry) async {
+    if (_closing) return false;
     final known =
         isCurrent(entry) ||
         downloadList

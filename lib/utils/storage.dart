@@ -123,6 +123,19 @@ abstract final class GStorage {
     ]);
   }
 
+  static Future<List<void>> flush() {
+    return Future.wait([
+      userInfo.flush(),
+      historyWord.flush(),
+      localCache.flush(),
+      setting.flush(),
+      video.flush(),
+      Accounts.account.flush(),
+      watchProgress.flush(),
+      ?reply?.flush(),
+    ]);
+  }
+
   static Future<List<void>> close() {
     return Future.wait([
       userInfo.close(),

@@ -2,12 +2,16 @@ import 'dart:async' show Timer, unawaited;
 import 'dart:io' show Platform;
 
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/services/download/download_service.dart';
+import 'package:PiliPlus/services/shutdown_timer_service.dart';
 import 'package:PiliPlus/utils/desktop/tray_controller.dart';
+import 'package:PiliPlus/utils/desktop/windows_shutdown.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:nativeapi/nativeapi.dart';
 
 // A native minimize can report a sentinel position before its event arrives.
@@ -89,6 +93,13 @@ class WindowController {
   }
 
   void _windowListener(WindowEvent event) {
+    if (isClosing) {
+      if (event is WindowCloseRequestedEvent && !_exiting) {
+        event.request.cancel();
+        unawaited(onClose());
+      }
+      return;
+    }
     switch (event) {
       case WindowFocusedEvent():
         // https://github.com/leanflutter/window_manager/issues/571
@@ -159,22 +170,22 @@ class WindowController {
     return bounds;
   }
 
-  void onWindowMoved() {
+  Future<void> onWindowMoved() async {
     final window = _window;
     if (window == null) return;
     final bounds = _persistableBounds(window);
     if (bounds == null) return;
     if (PlPlayerController.instance?.updatePipBounds(bounds) ?? false) return;
-    _setting.put(SettingBoxKey.windowPosition, [bounds.x, bounds.y]);
+    await _setting.put(SettingBoxKey.windowPosition, [bounds.x, bounds.y]);
   }
 
-  void onWindowResized() {
+  Future<void> onWindowResized() async {
     final window = _window;
     if (window == null) return;
     final bounds = _persistableBounds(window);
     if (bounds == null) return;
     if (PlPlayerController.instance?.updatePipBounds(bounds) ?? false) return;
-    _setting.putAll({
+    await _setting.putAll({
       SettingBoxKey.windowSize: [bounds.width, bounds.height],
       SettingBoxKey.windowPosition: [bounds.x, bounds.y],
     });
@@ -236,11 +247,58 @@ class WindowController {
     );
   }
 
+  bool _exiting = false;
+  bool get isClosing => Platform.isWindows && _shutdown.started;
+
+  Future<void> _flushPendingBounds() async {
+    final moved = _moveTimer?.isActive ?? false;
+    final resized = _resizeTimer?.isActive ?? false;
+    _moveTimer?.cancel();
+    _resizeTimer?.cancel();
+    if (!_setting.isOpen) return;
+    if (resized) {
+      await onWindowResized();
+    } else if (moved) {
+      await onWindowMoved();
+    }
+  }
+
+  late final _shutdown = WindowsShutdown(
+    stopDownloads: DownloadService.shutdownIfStarted,
+    stopPlayer: () async {
+      shutdownTimerService.reset();
+      // Capture normal vs PiP bounds before releasing the player.
+      final bounds = _flushPendingBounds();
+      await Future.wait([bounds, PlPlayerController.shutdown()]);
+    },
+    flush: () async {
+      await GStorage.flush();
+    },
+    close: () async {
+      await GStorage.close();
+    },
+    exit: () async {
+      _exiting = true;
+      try {
+        TrayController.instance.dispose();
+        await DeviceUtils.exitApp();
+      } finally {
+        _exiting = false;
+      }
+    },
+  );
+
   Future<void> onClose() async {
+    if (Platform.isWindows) {
+      if (!await _shutdown.request()) {
+        SmartDialog.showToast('关闭未完成，请稍后重试退出');
+      }
+      return;
+    }
     await GStorage.compact();
     await GStorage.close();
     TrayController.instance.dispose();
-    DeviceUtils.exitApp();
+    await DeviceUtils.exitApp();
   }
 
   void _setOpacityOnWindows(double opacity) {
@@ -276,8 +334,12 @@ class WindowController {
   void dispose() {
     _autoPaused = null;
     isPlaying = false;
-    _moveTimer?.cancel();
-    _resizeTimer?.cancel();
+    if (Platform.isWindows) {
+      unawaited(_flushPendingBounds());
+    } else {
+      _moveTimer?.cancel();
+      _resizeTimer?.cancel();
+    }
     _window?.removeListener(_windowId!);
     _window = null;
   }
