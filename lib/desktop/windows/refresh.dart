@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 /// One command per route. Keep-alive pages may all be mounted at once.
@@ -16,7 +17,7 @@ class WindowsRefreshScope extends InheritedWidget {
     super.key,
     required this.command,
     required super.child,
-  }) : _selected = null;
+  }) : _path = const [];
 
   WindowsRefreshScope._tab(
     WindowsRefreshScope parent,
@@ -24,16 +25,18 @@ class WindowsRefreshScope extends InheritedWidget {
     int index,
     Widget child,
   ) : command = parent.command,
-      _selected = (() =>
-          parent._active &&
-          !controller.indexIsChanging &&
-          controller.index == index &&
-          controller.offset.abs() < 0.001),
+      _path = [...parent._path, (controller, index)],
       super(child: child);
 
   final WindowsRefreshCommand command;
-  final bool Function()? _selected;
-  bool get _active => _selected?.call() ?? true;
+  final List<(TabController, int)> _path;
+  bool get _active => _path.every((entry) {
+    final (controller, index) = entry;
+    return controller.animation != null &&
+        !controller.indexIsChanging &&
+        controller.index == index &&
+        controller.offset.abs() < 0.001;
+  });
 
   /// Read the full tab path at dispatch time, including nested PGC/note tabs.
   /// Outside a Windows frame keep the original widgets and controller behavior.
@@ -53,7 +56,7 @@ class WindowsRefreshScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(WindowsRefreshScope oldWidget) =>
-      command != oldWidget.command || _selected != oldWidget._selected;
+      command != oldWidget.command || !listEquals(_path, oldWidget._path);
 }
 
 class WindowsRefreshTarget extends StatefulWidget {

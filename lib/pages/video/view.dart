@@ -1407,13 +1407,14 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
       if (showDanmaku) '弹幕',
     ];
     if (videoDetailController.tabCtr.length != tabs.length) {
+      final previousIndex = videoDetailController.tabCtr.index;
       videoDetailController.tabCtr.dispose();
       videoDetailController.tabCtr = TabController(
         vsync: videoDetailController,
         length: tabs.length,
         initialIndex: tabs.isEmpty
             ? 0
-            : videoDetailController.tabCtr.index.clamp(0, tabs.length - 1),
+            : previousIndex.clamp(0, tabs.length - 1),
       );
     }
 

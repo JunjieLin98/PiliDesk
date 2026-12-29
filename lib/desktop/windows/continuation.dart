@@ -7,6 +7,17 @@ class DiscoveryGeometry {
   DiscoveryGeometry(this.width, this.hasResume, this.scale);
   final double width, scale;
   final bool hasResume;
+
+  @override
+  bool operator ==(Object other) =>
+      other is DiscoveryGeometry &&
+      width == other.width &&
+      scale == other.scale &&
+      hasResume == other.hasResume;
+
+  @override
+  int get hashCode => Object.hash(width, scale, hasResume);
+
   late final double rail = hasResume && width > 1100 && scale <= 1.3
       ? (width * 4 / 15).clamp(320.0, 384.0)
       : 0.0;

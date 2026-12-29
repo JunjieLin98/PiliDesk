@@ -24,6 +24,8 @@ Assert-PiliFile 'lib/pages/about/view.dart' @('Platform.isWindows ? Assets.windo
 Assert-PiliFile 'WINDOWS_DEPENDENCIES.md' @('1.0.2792.45','1.0.231216.1','3.11.2','43b14a4','ANGLE.7z','pilidesk_webview.cmake','relink/inputs.json')
 Assert-PiliFile 'windows/CMakeLists.txt' @('include(cmake/pilidesk_webview.cmake)')
 Assert-PiliFile 'tool/windows_candidate.ps1' @('windows_paths.py','windows_typography.py')
+& python -B "$PSScriptRoot/test_windows_paths.py"
+if ($LASTEXITCODE) { throw 'Windows path guard regression check failed' }
 & python -B "$PSScriptRoot/windows_typography.py"
 if ($LASTEXITCODE) { throw 'Font source and notice check failed' }
 Add-Type -AssemblyName PresentationCore
@@ -54,7 +56,7 @@ Assert-PiliFile 'lib/main.dart' @(
     "path.join(appSupportDirPath, 'temp')"
 ) @('WebViewEnvironment.create(')
 Assert-PiliFile 'lib/utils/login_utils.dart' @(
-    "path.join(appSupportDirPath, 'flutter_inappwebview')", 'windowsWeb.ifActive(', 'windowsWeb.forLogout()'
+    "path.join(appSupportDirPath, 'flutter_inappwebview')", 'windowsWeb.ifActive(', 'windowsWeb.clearOnLogout(', 'identical(Accounts.main, owner)'
 )
 foreach ($page in 'lib/pages/webview/view.dart', 'lib/pages/login/geetest/geetest_webview_dialog.dart') {
     Assert-PiliFile $page @('WindowsWebFrame(', 'webViewEnvironment: webViewEnvironment')
