@@ -189,7 +189,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// [videoController] instance of Player
   VideoController? get videoController => _videoController;
 
-  bool isMuted = false;
+  final RxBool _isMuted = false.obs;
+  bool get isMuted => _isMuted.value;
+  set isMuted(bool value) => _isMuted.value = value;
+  double _lastNonZeroVolume = 1.0;
+  int _volumeIntent = 0;
 
   /// 听视频
   late final RxBool onlyPlayAudio = false.obs;
@@ -894,9 +898,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       // >100% 的音量走 af 增益+限幅，避免直接放大 mpv volume 导致削波
       await setVolumeCapped(
         player,
-        PlatformUtils.isMobile ? Pref.playerVolume / 100 : volume.value,
+        isMuted
+            ? 0
+            : (PlatformUtils.isMobile ? Pref.playerVolume / 100 : volume.value),
         onWindowsApplied: (v) {
-          if (source.active) volume.value = v;
+          if (source.active && !isMuted) volume.value = v;
         },
       );
 
@@ -1414,10 +1420,50 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   Timer? volumeTimer;
   bool volumeInterceptEventStream = false;
 
-  final double maxVolume = PlatformUtils.isDesktop ? Pref.maxVolume : 1.0;
+  final double maxVolume =
+      PlatformUtils.isDesktop && Pref.maxVolume.isFinite && Pref.maxVolume > 0
+      ? Pref.maxVolume.clamp(0.1, 3.0)
+      : 1.0;
+
+  /// Temporary mute does not overwrite the configured audible volume.
+  Future<void> toggleMute() async {
+    final player = _videoPlayerController;
+    if (_isDisposed || player == null) return;
+    final wasMuted = isMuted;
+    final nextMuted = !(wasMuted || volume.value <= 0);
+    if (!nextMuted && volume.value <= 0) {
+      await setVolume(_lastNonZeroVolume, showIndicator: false);
+      return;
+    }
+    if (volume.value > 0) _lastNonZeroVolume = volume.value;
+    final intent = ++_volumeIntent;
+    isMuted = nextMuted;
+    try {
+      await setVolumeCapped(
+        player,
+        nextMuted ? 0 : volume.value,
+        onWindowsApplied: (v) {
+          if (!_isDisposed && intent == _volumeIntent && !nextMuted) {
+            volume.value = v;
+            isMuted = v == 0;
+            if (v > 0) _lastNonZeroVolume = v;
+          }
+        },
+      );
+    } catch (_) {
+      if (!_isDisposed && intent == _volumeIntent) isMuted = wasMuted;
+    }
+  }
+
   Future<void> setVolume(double volume, {bool showIndicator = true}) async {
-    if (_isDisposed) return;
-    if (this.volume.value != volume) {
+    if (_isDisposed || !volume.isFinite) return;
+    volume = volume.clamp(0.0, maxVolume);
+    final intent = ++_volumeIntent;
+    final wasMuted = isMuted;
+    if (this.volume.value > 0) _lastNonZeroVolume = this.volume.value;
+    if (volume > 0) _lastNonZeroVolume = volume;
+    isMuted = volume == 0;
+    if (this.volume.value != volume || wasMuted) {
       if (!Platform.isWindows || _videoPlayerController == null) {
         this.volume.value = volume;
       }
@@ -1426,17 +1472,24 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
           await setVolumeCapped(
             _videoPlayerController,
             volume,
-            onWindowsApplied: (v) => this.volume.value = v,
+            onWindowsApplied: (v) {
+              if (!_isDisposed && intent == _volumeIntent) {
+                this.volume.value = v;
+                if (v > 0) _lastNonZeroVolume = v;
+                isMuted = v == 0;
+              }
+            },
           );
         } else {
           FlutterVolumeController.updateShowSystemUI(false);
           await FlutterVolumeController.setVolume(volume);
         }
       } catch (err) {
+        if (!_isDisposed && intent == _volumeIntent) isMuted = wasMuted;
         if (kDebugMode) debugPrint(err.toString());
       }
     }
-    if (_isDisposed) return;
+    if (_isDisposed || intent != _volumeIntent) return;
     if (showIndicator) {
       volumeIndicator.value = true;
     }

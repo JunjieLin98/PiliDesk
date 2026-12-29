@@ -330,9 +330,12 @@ class _WindowsShellState extends State<WindowsShell> {
                   ],
                   child: child,
                 );
-                final centerSearch = width >= 1240 && scale <= 1.1;
+                final centerSearch =
+                    width >= 1240 &&
+                    scale <= 1.1 &&
+                    (!expanded || width / scale >= 1280);
                 final searchWidth =
-                    (width * (width >= 1260 && width < 1380 ? .28 : .31)).clamp(
+                    (width * (width >= 1240 && width < 1380 ? .28 : .31)).clamp(
                       360.0,
                       492.0,
                     );
@@ -357,10 +360,15 @@ class _WindowsShellState extends State<WindowsShell> {
                         color: Colors.transparent,
                         child: Row(
                           children: [
-                            SizedBox(
-                              width: centerSearch
-                                  ? (width - searchWidth) / 2 - 24
-                                  : null,
+                            // The centered layout reserves a minimum, not
+                            // a hard maximum. Localized labels may need more
+                            // room; the flexible search absorbs that growth.
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minWidth: centerSearch
+                                    ? (width - searchWidth) / 2 - 24
+                                    : 0,
+                              ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [

@@ -347,13 +347,15 @@ class _PlayerFocusState extends State<PlayerFocus> with WidgetsBindingObserver {
 
         case LogicalKeyboardKey.keyM:
           if (hasPlayer) {
-            final isMuted = !plPlayerController.isMuted;
-            plPlayerController.setVolumeCapped(
-              plPlayerController.videoPlayerController,
-              isMuted ? 0 : plPlayerController.volume.value,
+            unawaited(
+              plPlayerController.toggleMute().then((_) {
+                if (mounted) {
+                  SmartDialog.showToast(
+                    '${plPlayerController.isMuted ? '' : '取消'}静音',
+                  );
+                }
+              }),
             );
-            plPlayerController.isMuted = isMuted;
-            SmartDialog.showToast('${isMuted ? '' : '取消'}静音');
           }
           return true;
 

@@ -93,7 +93,6 @@ class CinemaTransport extends StatefulWidget {
 }
 
 class _CinemaTransportState extends State<CinemaTransport> {
-  double _restore = 1;
   @override
   Widget build(BuildContext context) {
     final detail = widget.detail;
@@ -221,21 +220,13 @@ class _CinemaTransportState extends State<CinemaTransport> {
                         }),
                       ),
                     Obx(() {
-                      final v = c.volume.value;
+                      final muted = c.isMuted || c.volume.value <= 0;
                       return command(
-                        v > 0 ? '静音' : '取消静音',
-                        v > 0
-                            ? Icons.volume_up_outlined
-                            : Icons.volume_off_outlined,
-                        ready
-                            ? () {
-                                if (v > 0) _restore = v;
-                                c.setVolume(
-                                  v > 0 ? 0 : _restore,
-                                  showIndicator: false,
-                                );
-                              }
-                            : null,
+                        muted ? '取消静音' : '静音',
+                        muted
+                            ? Icons.volume_off_outlined
+                            : Icons.volume_up_outlined,
+                        ready ? c.toggleMute : null,
                       );
                     }),
                     if (wide)
@@ -244,7 +235,10 @@ class _CinemaTransportState extends State<CinemaTransport> {
                         height: 34,
                         child: Obx(
                           () => Slider(
-                            value: c.volume.value.clamp(0.0, 1.0),
+                            max: c.maxVolume,
+                            value: c.isMuted
+                                ? 0.0
+                                : c.volume.value.clamp(0.0, c.maxVolume),
                             onChanged: ready
                                 ? (v) => c.setVolume(v, showIndicator: false)
                                 : null,
@@ -295,19 +289,18 @@ class _CinemaTransportState extends State<CinemaTransport> {
                         tooltip: '播放速度',
                         initialValue: c.playbackSpeed,
                         onSelected: c.setPlaybackSpeed,
-                        itemBuilder: (_) => [
-                          for (final rate in [
-                            .5,
-                            .75,
-                            1.0,
-                            1.25,
-                            1.5,
-                            1.75,
-                            2.0,
-                            3.0,
-                          ])
-                            PopupMenuItem(value: rate, child: Text('$rate×')),
-                        ],
+                        itemBuilder: (_) {
+                          final rates = {
+                            ...c.speedList.where(
+                              (rate) => rate.isFinite && rate > 0,
+                            ),
+                            c.playbackSpeed,
+                          }.toList()..sort();
+                          return [
+                            for (final rate in rates)
+                              PopupMenuItem(value: rate, child: Text('$rate×')),
+                          ];
+                        },
                         child: SizedBox(
                           width: 52,
                           height: 36,
