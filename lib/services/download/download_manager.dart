@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/http/init.dart';
+import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/utils/extension/file_ext.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
@@ -98,7 +100,11 @@ class DownloadManager {
         final response = await Request.http11Dio.get<ResponseBody>(
           requestUrl,
           options: Options(
+            // CDN media does not need the logged-in API account. Retain only
+            // the fixed public referer required by Bilibili playback hosts.
+            extra: {'account': const NoAccount()},
             headers: {
+              'referer': HttpString.baseUrl,
               'range': 'bytes=$start-',
               'accept-encoding': 'identity',
               if (resume != null) 'if-range': resume.etag,

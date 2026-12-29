@@ -228,11 +228,10 @@ class Request {
           : h11;
 
     // 先于其他Interceptor
-    if (Pref.retryCount != 0) {
-      dio.interceptors.add(
-        RetryInterceptor(dio, Pref.retryCount, Pref.retryDelay),
-      );
-    }
+    // Redirect isolation is required even when connection retries are disabled.
+    dio.interceptors.add(
+      RetryInterceptor(dio, Pref.retryCount, Pref.retryDelay),
+    );
 
     // 日志拦截器 输出请求、响应内容
     if (kDebugMode) {

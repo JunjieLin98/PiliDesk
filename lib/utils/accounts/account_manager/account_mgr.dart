@@ -21,6 +21,17 @@ final _setCookieReg = RegExp('(?<=)(,)(?=[^;]+?=)');
 class AccountManager extends Interceptor {
   AccountManager();
 
+  // Request-scoped caller Cookie, captured before the account jar is merged.
+  // RetryInterceptor clears it when the origin changes.
+  static const originalCookieKey = '_piliOriginalCookie';
+
+  static bool _isAccountOrigin(Uri uri) =>
+      uri.scheme == 'https' &&
+      (uri.host == 'bilibili.com' || uri.host.endsWith('.bilibili.com'));
+
+  static bool _isAppOrigin(Uri uri) =>
+      _isAccountOrigin(uri) && uri.host == 'app.bilibili.com';
+
   static String getCookies(List<Cookie> cookies) {
     // Sort cookies by path (longer path first).
     cookies.sort((a, b) {
@@ -40,10 +51,14 @@ class AccountManager extends Interceptor {
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     final path = options.path;
-
+    // Account credentials are for HTTPS Bilibili origins only. Direct CDN,
+    // third-party and deceptive suffix hosts must not bind the main account.
+    if (!_isAccountOrigin(options.uri)) {
+      options.extra['account'] = const NoAccount();
+      return handler.next(options);
+    }
     final account = _bindRequestAccount(options);
-
-    if (account is NoAccount || _skipCookie(path)) return handler.next(options);
+    if (account is NoAccount) return handler.next(options);
 
     if (!account.isLogin && path == Api.heartBeat) {
       return handler.reject(
@@ -52,7 +67,7 @@ class AccountManager extends Interceptor {
       );
     }
 
-    final isApp = path.startsWith(HttpString.appBaseUrl);
+    final isApp = _isAppOrigin(options.uri);
 
     if (isApp && options.responseType == ResponseType.bytes) {
       options.headers.addAll(account.grpcHeaders);
@@ -81,14 +96,27 @@ class AccountManager extends Interceptor {
       account.cookieJar
           .loadForRequest(options.uri)
           .then((cookies) {
-            final previousCookies =
-                options.headers[HttpHeaders.cookieHeader] as String?;
+            final original = options.extra.putIfAbsent(
+              originalCookieKey,
+              () => options.headers[HttpHeaders.cookieHeader] as String?,
+            ) as String?;
+            final explicit =
+                original
+                    ?.split(';')
+                    .map((part) => part.trim())
+                    .where((part) => part.isNotEmpty)
+                    .map(Cookie.fromSetCookieValue)
+                    .toList() ??
+                <Cookie>[];
+            final explicitNames = <String>{};
+            final uniqueExplicit = explicit
+                .where((c) => explicitNames.add(c.name))
+                .toList();
             final newCookies = getCookies([
-              ...?previousCookies
-                  ?.split(';')
-                  .where((e) => e.isNotEmpty)
-                  .map(Cookie.fromSetCookieValue),
-              ...cookies,
+              ...uniqueExplicit,
+              ...cookies.where(
+                (cookie) => !explicitNames.contains(cookie.name),
+              ),
             ]);
             options.headers[HttpHeaders.cookieHeader] = newCookies.isNotEmpty
                 ? newCookies
@@ -190,29 +218,18 @@ class AccountManager extends Interceptor {
         .where((cookie) => cookie.isNotEmpty)
         .map(Cookie.fromSetCookieValue)
         .toList();
-    final statusCode = response.statusCode ?? 0;
-    final locations = response.headers[HttpHeaders.locationHeader] ?? const [];
-    final isRedirectRequest = statusCode >= 300 && statusCode < 400;
+    // Set-Cookie belongs to the response origin, never to the Location host.
     final originalUri = response.requestOptions.uri;
     final realUri = originalUri.resolveUri(response.realUri);
+    if (!_isAccountOrigin(realUri)) return;
     await account.cookieJar.saveFromResponse(realUri, cookies);
-    if (isRedirectRequest && locations.isNotEmpty) {
-      final originalUri = response.realUri;
-      await Future.wait(
-        locations.map(
-          (location) => account.cookieJar.saveFromResponse(
-            // Resolves the location based on the current Uri.
-            originalUri.resolve(location),
-            cookies,
-          ),
-        ),
-      );
-    }
     await account.onChange();
   }
 
-  static bool _skipCookie(String path) {
-    return path.contains('hdslb.com') || path.contains('biliimg.com');
+  static Future<void> persistRedirectCookies(Response response) async {
+    if (_boundRequestAccount(response.requestOptions) case final account?) {
+      await _saveCookies(account, response);
+    }
   }
 
   static Account _findAccount(String path) => ApiType.loginApi.contains(path)
@@ -230,11 +247,11 @@ class AccountManager extends Interceptor {
   }
 
   static Account? _boundRequestAccount(RequestOptions options) {
-    final path = options.path;
-    final account = options.extra['account'] as Account;
-    if (account is NoAccount ||
-        path.startsWith(HttpString.appBaseUrl) ||
-        _skipCookie(path)) {
+    final account = options.extra['account'] as Account?;
+    if (account == null ||
+        account is NoAccount ||
+        !_isAccountOrigin(options.uri) ||
+        _isAppOrigin(options.uri)) {
       return null;
     }
     return account;
