@@ -12,6 +12,7 @@ class LinuxWebview extends StatefulWidget {
   final bool incognito;
   final List<WebViewUserScript> userScripts;
   final ValueChanged<LinuxWebViewController>? onWebViewCreated;
+  final Future<void> Function(LinuxWebViewController)? beforeInitialLoad;
   final ValueChanged<String>? onUrlChanged;
   final ValueChanged<double>? onProgress;
   final ValueChanged<String>? onTitleChanged;
@@ -28,6 +29,7 @@ class LinuxWebview extends StatefulWidget {
     this.incognito = false,
     this.userScripts = const [],
     this.onWebViewCreated,
+    this.beforeInitialLoad,
     this.onUrlChanged,
     this.onProgress,
     this.onTitleChanged,
@@ -108,6 +110,8 @@ class _LinuxWebviewState extends State<LinuxWebview> {
       }
       if (!mounted) return;
       widget.onWebViewCreated?.call(controller);
+      if (!mounted) return;
+      await widget.beforeInitialLoad?.call(controller);
       if (!mounted) return;
       setState(() => _ready = true);
       if (widget.initialHtml case final html?) {

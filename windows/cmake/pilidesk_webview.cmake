@@ -56,3 +56,98 @@ ${setup}      };
   target_compile_definitions(${plugin} PRIVATE "$<$<CONFIG:Release>:RESULT_DIAGNOSTICS_LEVEL=2>")
 endfunction()
 pilidesk_webview()
+
+## Guard native navigation before Flutter/CDP can see it.
+function(pilidesk_webview_navigation)
+  set(plugin flutter_inappwebview_windows_plugin)
+  get_target_property(dir ${plugin} SOURCE_DIR)
+  get_target_property(sources ${plugin} SOURCES)
+  set(input "${dir}/in_app_webview/in_app_webview.cpp")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
+  file(READ "${input}" source)
+  string(REPLACE "\r\n" "\n" source "${source}")
+  string(SHA256 original "${source}")
+  if(NOT original STREQUAL "5bceb27c5d9062f7db77f49e3739430f6f36f8223fe74fc23f25cacd30680e59")
+    message(FATAL_ERROR "Review WebView navigation guards before updating the plugin")
+  endif()
+  string(REPLACE [=[#include "in_app_webview_manager.h"]=]
+    [=[#include "in_app_webview_manager.h"
+#include "webview_navigation_guard.h"]=] source "${source}")
+  string(REPLACE [=[    failedLog(webView->add_NavigationStarting(]=]
+    [=[    // WebView2's Fetch.requestPaused callback does not cover local or
+    // external protocol navigation. Enforce the URL boundary synchronously.
+    EventRegistrationToken frameNavigationToken{};
+    failedLog(webView->add_FrameNavigationStarting(
+      Callback<ICoreWebView2NavigationStartingEventHandler>(
+        [](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
+          wil::unique_cotaskmem_string uri;
+          if (FAILED(args->get_Uri(&uri)) || !uri ||
+              !pilidesk::IsWebViewNavigationAllowed(uri.get(), false)) {
+            return args->put_Cancel(TRUE);
+          }
+          return S_OK;
+        }).Get(), &frameNavigationToken));
+    wil::com_ptr<ICoreWebView2_18> externalWebView;
+    if (SUCCEEDED(webView->QueryInterface(IID_PPV_ARGS(&externalWebView)))) {
+      EventRegistrationToken externalSchemeToken{};
+      failedLog(externalWebView->add_LaunchingExternalUriScheme(
+        Callback<ICoreWebView2LaunchingExternalUriSchemeEventHandler>(
+          [](ICoreWebView2*, ICoreWebView2LaunchingExternalUriSchemeEventArgs* args) -> HRESULT {
+            return args->put_Cancel(TRUE);
+          }).Get(), &externalSchemeToken));
+    }
+
+    failedLog(webView->add_NavigationStarting(]=] source "${source}")
+  string(REPLACE [=[          isLoading_ = true;
+
+          if (!channelDelegate) {]=]
+    [=[          wil::unique_cotaskmem_string guardedUri;
+          if (FAILED(args->get_Uri(&guardedUri)) || !guardedUri ||
+              !pilidesk::IsWebViewNavigationAllowed(guardedUri.get(), true)) {
+            return args->put_Cancel(TRUE);
+          }
+          isLoading_ = true;
+
+          if (!channelDelegate) {]=] source "${source}")
+  string(REPLACE [=[          wil::com_ptr<ICoreWebView2Deferral> deferral;
+          if (channelDelegate && plugin && plugin->inAppWebViewManager]=]
+    [=[          wil::unique_cotaskmem_string guardedUri;
+          if (FAILED(args->get_Uri(&guardedUri)) || !guardedUri ||
+              !pilidesk::IsWebViewNavigationAllowed(guardedUri.get(), true)) {
+            return args->put_Handled(TRUE);
+          }
+          wil::com_ptr<ICoreWebView2Deferral> deferral;
+          if (channelDelegate && plugin && plugin->inAppWebViewManager]=] source "${source}")
+  string(REPLACE [=[              auto handlerName = body.at("handlerName").get<std::string>();
+              auto callHandlerID = body.at("_callHandlerID").is_number_integer() ? body.at("_callHandlerID").get<int64_t>() : 0;]=]
+    [=[              auto handlerName = body.at("handlerName").get<std::string>();
+              if (!body.contains("_callHandlerID") || !body.contains("args")) {
+                return S_OK;
+              }
+              if (handlerName == "finishButtonClicked" || handlerName == "infoBarClicked") {
+                wil::unique_cotaskmem_string sourceUri;
+                wil::unique_cotaskmem_string topUri;
+                if (FAILED(args->get_Source(&sourceUri)) || !sourceUri ||
+                    FAILED(sender->get_Source(&topUri)) || !topUri ||
+                    !pilidesk::IsTrustedNoteDocument(sourceUri.get()) ||
+                    !pilidesk::IsTrustedNoteDocument(topUri.get())) {
+                  return S_OK;
+                }
+              }
+              auto callHandlerID = body.at("_callHandlerID").is_number_integer() ? body.at("_callHandlerID").get<int64_t>() : 0;]=] source "${source}")
+  string(SHA256 patched "${source}")
+  if(NOT patched STREQUAL "2356eed61ca332ba26dd392d194b064f0929f4559d244ab1186b8f0d306374b5")
+    message(FATAL_ERROR "Unexpected WebView navigation patch output ${patched}")
+  endif()
+  set(output "${CMAKE_CURRENT_BINARY_DIR}/pilidesk_webview_navigation.cpp")
+  if(EXISTS "${output}")
+    file(SHA256 "${output}" previous)
+  endif()
+  if(NOT previous STREQUAL patched)
+    file(WRITE "${output}" "${source}")
+  endif()
+  list(FILTER sources EXCLUDE REGEX "(^|/)in_app_webview[.]cpp$")
+  set_property(TARGET ${plugin} PROPERTY SOURCES "${sources};${output}")
+  target_include_directories(${plugin} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../runner")
+endfunction()
+pilidesk_webview_navigation()

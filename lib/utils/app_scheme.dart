@@ -29,6 +29,7 @@ import 'package:PiliPlus/utils/reply_scheme_helper.dart';
 import 'package:PiliPlus/utils/request_utils.dart';
 import 'package:PiliPlus/utils/url_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/web_navigation_policy.dart';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -39,7 +40,6 @@ abstract final class PiliScheme {
   static late AppLinks appLinks;
   static StreamSubscription? listener;
   static final uriDigitRegExp = RegExp(r'/(\d+)');
-  static final _prefixRegex = RegExp(r'^\S+://');
 
   static void init() {
     // Windows deliberately leaves system protocol associations untouched.
@@ -83,13 +83,10 @@ abstract final class PiliScheme {
     int? oid,
   }) {
     try {
-      if (url.startsWith('//')) {
-        url = 'https:$url';
-      } else if (!_prefixRegex.hasMatch(url)) {
-        url = 'https://$url';
-      }
+      final uri = WebNavigationPolicy.routeUri(url);
+      if (uri == null) return Future.syncValue(false);
       return routePush(
-        Uri.parse(url),
+        uri,
         selfHandle: selfHandle,
         off: off,
         parameters: parameters,
@@ -115,6 +112,20 @@ abstract final class PiliScheme {
     final String scheme = uri.scheme;
     final String host = uri.host;
     final String path = uri.path;
+    if ((scheme == 'http' || scheme == 'https') &&
+        !WebNavigationPolicy.isWebUri(uri)) {
+      return false;
+    }
+    if (scheme == 'bilibili' &&
+        (!uri.hasAuthority || uri.host.isEmpty || uri.userInfo.isNotEmpty)) {
+      return false;
+    }
+    if (scheme.isNotEmpty &&
+        scheme != 'http' &&
+        scheme != 'https' &&
+        scheme != 'bilibili') {
+      return false;
+    }
 
     switch (scheme) {
       case 'bilibili':
@@ -342,8 +353,8 @@ abstract final class PiliScheme {
           case 'browser':
             if (selfHandle) return false;
             final url = uri.queryParameters['url'];
-            if (url != null) {
-              _toWebview(url, off, parameters);
+            if (WebNavigationPolicy.webUri(url) != null) {
+              _toWebview(url!, off, parameters);
               return true;
             }
             return false;
@@ -482,9 +493,9 @@ abstract final class PiliScheme {
       }
     }
 
-    late final redirect = host.contains(b23_tv) || host.contains(bili2233_cn);
+    late final redirect = WebNavigationPolicy.isShortHost(host);
 
-    if (!host.contains(bilibili) && !redirect) {
+    if (!WebNavigationPolicy.isBiliHost(host) && !redirect) {
       launchURL();
       return false;
     }
@@ -493,12 +504,14 @@ abstract final class PiliScheme {
     if (redirect) {
       String? redirectUrl = await UrlUtils.parseRedirectUrl(uri.toString());
       if (redirectUrl != null) {
-        uri = Uri.parse(redirectUrl);
+        final target = WebNavigationPolicy.webUri(redirectUrl);
+        if (target == null) return false;
+        uri = target;
         host = uri.host;
       }
     }
 
-    if (!host.contains(bilibili)) {
+    if (!WebNavigationPolicy.isBiliHost(host)) {
       launchURL();
       return false;
     }
@@ -506,7 +519,7 @@ abstract final class PiliScheme {
     final path = uri.path;
     late final queryParameters = uri.queryParameters;
 
-    if (host.contains(bilibili_t)) {
+    if (host == bilibili_t) {
       if (_onPushDynDetail(uri, off)) {
         return true;
       } else if (path.startsWith('/vote')) {
@@ -523,7 +536,7 @@ abstract final class PiliScheme {
       }
       launchURL();
       return false;
-    } else if (host.contains(bilibili_live)) {
+    } else if (host == bilibili_live) {
       String? roomId = uriDigitRegExp.firstMatch(path)?.group(1);
       if (roomId != null) {
         PageUtils.toLiveRoom(int.parse(roomId), off: off);
@@ -531,7 +544,7 @@ abstract final class PiliScheme {
       }
       launchURL();
       return false;
-    } else if (host.contains(bilibili_space)) {
+    } else if (host == bilibili_space) {
       void toType({
         required String mid,
         required String? type,
@@ -581,7 +594,7 @@ abstract final class PiliScheme {
       }
       launchURL();
       return false;
-    } else if (host.contains(bilibili_search)) {
+    } else if (host == bilibili_search) {
       String? keyword = uri.queryParameters['keyword'];
       if (keyword != null) {
         PageUtils.toDupNamed(
@@ -593,7 +606,7 @@ abstract final class PiliScheme {
       }
       launchURL();
       return false;
-    } else if (host.contains(bilibili_music)) {
+    } else if (host == bilibili_music) {
       // music.bilibili.com/pc/music-detail?music_id=MA***
       // music.bilibili.com/h5-music-detail?music_id=MA***
       if (path.contains('music-detail')) {
@@ -909,11 +922,12 @@ abstract final class PiliScheme {
     bool off,
     Map? parameters,
   ) {
+    if (WebNavigationPolicy.webUri(url) == null) return;
     PageUtils.toDupNamed(
       '/webview',
       parameters: {
-        'url': url,
         ...?parameters,
+        'url': url,
       },
       off: off,
     );

@@ -22,6 +22,7 @@ import 'package:PiliPlus/pages/share/view.dart';
 import 'package:PiliPlus/pages/video/widgets/video_bottom_sheet_layout.dart';
 import 'package:PiliPlus/utils/android/android_helper.dart';
 import 'package:PiliPlus/utils/app_scheme.dart';
+import 'package:PiliPlus/utils/web_navigation_policy.dart';
 import 'package:PiliPlus/utils/extension/get_ext.dart';
 import 'package:PiliPlus/utils/extension/string_ext.dart';
 import 'package:PiliPlus/utils/feed_back.dart';
@@ -417,12 +418,14 @@ abstract final class PageUtils {
     String url, {
     bool off = false,
   }) {
+    final uri = WebNavigationPolicy.webUri(url);
+    if (uri == null) return;
     if (Pref.openInBrowser) {
-      launchURL(url);
+      launchURL(uri.toString());
     } else {
       Get.offOrToNamed(
         '/webview',
-        parameters: {'url': url},
+        parameters: {'url': uri.toString()},
         arguments: const {'inApp': true},
         off: off,
       );
@@ -448,12 +451,15 @@ abstract final class PageUtils {
     bool inApp = false,
     Map? parameters,
   }) async {
+    final uri = WebNavigationPolicy.routeUri(url);
+    if (uri == null) return;
     if (!inApp && Pref.openInBrowser) {
-      if (!await PiliScheme.routePushFromUrl(url, selfHandle: true)) {
-        launchURL(url);
+      if (!await PiliScheme.routePush(uri, selfHandle: true) &&
+          WebNavigationPolicy.isWebUri(uri)) {
+        launchURL(uri.toString());
       }
     } else {
-      PiliScheme.routePushFromUrl(url, parameters: parameters);
+      await PiliScheme.routePush(uri, parameters: parameters);
     }
   }
 
@@ -532,7 +538,9 @@ abstract final class PageUtils {
     if (historyStart != null) {
       final owner = historyStart.owner;
       if (!identical(owner, Accounts.recentPlayback)) return null;
-      progress = owner?.lookup(resolvedAid, cid, viewAt: historyStart.viewAt) ?? progress;
+      progress =
+          owner?.lookup(resolvedAid, cid, viewAt: historyStart.viewAt) ??
+          progress;
     }
     final arguments = {
       'aid': resolvedAid,
@@ -562,8 +570,16 @@ abstract final class PageUtils {
     int? aid,
     bool off = false,
     bool viewLater = false,
-  })  =>
-      openPgcUri(uri, isPgc: isPgc, progress: progress, aid: aid, off: off, viewLater: viewLater) != null;
+  }) =>
+      openPgcUri(
+        uri,
+        isPgc: isPgc,
+        progress: progress,
+        aid: aid,
+        off: off,
+        viewLater: viewLater,
+      ) !=
+      null;
 
   /// Returns the route future, or null when the URI is not an episode/season.
   static Future<void>? openPgcUri(
@@ -584,7 +600,7 @@ abstract final class PageUtils {
           seasonId: isSeason ? id : null,
           epId: isSeason ? null : .parse(id),
           historyStart: historyStart,
-            progress: progress,
+          progress: progress,
           off: off,
           viewLater: viewLater,
         );
@@ -594,7 +610,7 @@ abstract final class PageUtils {
           epId: isSeason ? null : .parse(id),
           aid: aid,
           historyStart: historyStart,
-            progress: progress,
+          progress: progress,
           off: off,
           viewLater: viewLater,
         );
