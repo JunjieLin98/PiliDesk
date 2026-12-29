@@ -41,12 +41,9 @@ if ((Get-FileHash -LiteralPath "$portable/ISCmplr.dll").Hash -ine '236555054ca65
     throw 'Unexpected Inno Setup compiler library'
 }
 $env:Path = "$portable;$env:Path"
-# windows_package.ps1 normally prefers a standard installation. If the
-# runner image gains one, never silently use a different compiler.
+# The package step always uses the exact hash-verified project-local compiler.
 $standard = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
-if ($ProvisionCI -and (Test-Path -LiteralPath $standard)) {
-    Assert-PiliInno $standard 'F02FA0E5F237B47D7ED1EDAE9B991866EC94FE02AF61EB6A73E94F92FE8E0604'
-    if ((Get-FileHash -LiteralPath (Join-Path (Split-Path $standard -Parent) 'ISCmplr.dll')).Hash -ne
-        (Get-FileHash -LiteralPath "$portable/ISCmplr.dll").Hash) { throw 'Conflicting preinstalled Inno Setup' }
+if ($ProvisionCI -and (Test-Path -LiteralPath $standard -PathType Leaf)) {
+    Write-Host 'INFO preinstalled Inno Setup will not be used for this package.'
 }
 Write-Host 'PASS verified Inno Setup 6.7.4 in the current process'

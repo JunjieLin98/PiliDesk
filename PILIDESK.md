@@ -38,16 +38,16 @@ $tag = 'v' + (Get-Content windows/version.txt -Raw).Trim()
 pwsh -NoProfile -File tool/windows.ps1 Package -Tag $tag
 ```
 
-版本号、完整提交数、提交哈希及时间写入 `PILIDESK_BUILD.json`。未提交的本地构建标有 `pili.dirty`，哈希只指向基线。Windows 工作流需要配置已审核输入的 HTTPS 地址 `PILIDESK_R5_URL`。工作流仅生成待检查的产物。
+版本号、完整提交数、提交哈希及时间写入 `PILIDESK_BUILD.json`。未提交的本地构建标有 `pili.dirty`，哈希只指向基线。Windows 工作流默认获取同一仓库内已核验的独立 R5 输入资产，仅生成待检查的产物。
 
 `dist/` 下的同版本产物包含安装程序、完整便携 ZIP、原生对应源码及重链接材料 ZIP、SHA-256 清单。请验证摘要，解压便携包后保留所有文件。仅复制 EXE 无法运行。分发时还须提供与该版本一致的完整应用源码、构建脚本与许可。Flutter 构建中间目录可能含未核准的播放器依赖，请始终使用项目打包入口。
 
 ## CI 输入与源码
 
-首次 Windows 工作流之前，先由维护者在独立的原生依赖验收环境中执行 `python -B tool/windows_r5.py --export <新文件路径>`。该命令从已核验的 R5 材料或已验证的本地暂存目录导出同一个文件。导出后在全新目录运行 `python -B tool/windows_r5.py --archive <输入文件路径>` 核验。输入验收独立于应用编译。
+维护者在独立的原生依赖验收环境运行 `python -B tool/windows_r5.py --export <新文件路径>`，导出已核验的 R5 输入。再在全新目录运行 `python -B tool/windows_r5.py --archive <输入文件路径>` 核验固定 SHA-256 和成员清单。将该独立输入作为同一仓库 `r5-build-input` 非草稿资产提供，名称必须是 `PiliDesk-R5-input.zip`；它是构建依赖，不是应用发行包。CI 默认使用仅有 `contents: read` 的内置令牌下载；如使用 `PILIDESK_R5_URL`，也只接受指向同一仓库、符合固定名称的 HTTPS Release 资产地址。没有资产时可在本地使用 `PILIDESK_R5_ARCHIVE`。
 
-完成许可审查后，将这份独立输入作为原生依赖资产提供，名称固定为 `PiliDesk-R5-input.zip`。仓库变量 `PILIDESK_R5_URL` 指向已存在的 GitHub Release 资产直链，使用独立的依赖标签（例如 `runtime-r5`）。首次运行时该输入必须已存在，不能指向待生成的应用发行包。没有可访问资产时，可以在本地直接指定 `PILIDESK_R5_ARCHIVE`。
+手动选择 `PiliDesk Windows x64` 工作流。GitHub 托管的 `windows-2022` 运行器使用预装 VS 2022 Enterprise，检查新 CMake 目录、实际生成器、编译器与 SDK、未修改微软签名运行库的来源及摘要，并固定 Inno Setup 6.7.4。技术来源证据不代替工具许可或再分发资格审查。工作流不自动创建标签或发布版本。
 
-单独选择 `PiliDesk Windows x64` 工作流。GitHub 托管的 Windows 运行器在项目私有目录准备 Inno Setup 6.7.4，核验官方安装程序、编译器签名与摘要。本地运行 `tool/windows_inno.ps1` 仅检查现有的项目内副本。CI 工件仅含安装程序、便携 ZIP、原生源码 ZIP 和校验清单。完整应用源码需另行核准，并与对应提交、标签和许可证一起提供。审核时请从同一次运行下载整个工件，用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 核对清单里的每一项。需要 Git 版本信息时，从同一提交的完整仓库构建。
+短期 CI 工件包含安装程序、便携 ZIP、SHA-256 清单和独立的工具链来源 JSON。为避免重复占用工件存储，`native-source.zip` 在构建中仍会生成并计算摘要，但从封存 R5 输入中恢复完全相同的文件即可。审核时从同一次运行下载工件，提取对应的 R5 原生源码 ZIP，使用 `Get-FileHash -Algorithm SHA256` 核对清单中的每一项。对应的完整应用源码须与实际构建提交、标签及许可材料一并提供。
 
-仅在对应源码、第三方许可、再分发资格和实际安装验收均已确认后再提供公开下载。工作流不会创建标签或发布版本。
+仅在对应源码、第三方许可、再分发资格和实际安装验收均已确认后再提供公开应用下载。

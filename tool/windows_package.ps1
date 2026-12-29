@@ -65,9 +65,17 @@ if ($PrepareOnly) { return }
 & "$PSScriptRoot/check_windows.ps1" -Bundle $bundle
 & python -B "$PSScriptRoot/windows_r5.py"
 if ($LASTEXITCODE) { throw 'Invalid source and runtime material' }
-$compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
-if (!(Test-Path $compiler)) {
-    $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
+$pinnedCompiler = Join-Path $root '.pilidesk/tools/inno/portable/ISCC.exe'
+if (Test-Path -LiteralPath $pinnedCompiler -PathType Leaf) {
+    & (Join-Path $PSScriptRoot 'windows_inno.ps1')
+    $compiler = (Resolve-Path -LiteralPath $pinnedCompiler).Path
+} elseif ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted') {
+    throw 'Hosted CI requires the verified pinned Inno Setup compiler.'
+} else {
+    $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+    if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
+        $compiler = (Get-Command ISCC.exe -ErrorAction Stop).Source
+    }
 }
 $compilerMajor = (Get-Item $compiler).VersionInfo.FileMajorPart
 if ($compilerMajor -ne 6) {

@@ -66,7 +66,9 @@ Assert-PiliFile 'lib/pages/main/controller.dart' @('class MainController') @('Up
 Assert-PiliFile 'lib/utils/update.dart' @('showStatus()', 'unavailable') @('Request(', 'launchURL', 'github.com', 'onDownload')
 Assert-PiliFile 'lib/build_config.dart' @("'pili.name'", "'pili.code'", "'pili.hash'", "'pili.time'")
 Assert-PiliFile 'lib/http/api.dart' @('class Api') @('latestApp', 'PiliPlus/releases')
-Assert-PiliFile '.github/workflows/win_x64.yml' @('PiliDesk_windows_', '_portable.zip', '_setup.exe', './tool/windows.ps1 NuGet', './tool/windows.ps1 Package', 'windows_inno.ps1 -ProvisionCI', 'fetch-depth: 0', 'persist-credentials: false') @('PiliPlus_windows_', 'lib/scripts/patch.ps1', 'action-gh-release', 'write-all')
+Assert-PiliFile '.github/workflows/win_x64.yml' @('PiliDesk_windows_', '_portable.zip', '_setup.exe', './tool/windows.ps1 NuGet', './tool/windows.ps1 Package', 'windows_inno.ps1 -ProvisionCI', 'fetch-depth: 0', 'persist-credentials: false', 'gh release download', 'contents: read', 'runs-on: windows-2022', 'CMAKE_GENERATOR_INSTANCE', 'WINDOWS_TOOLCHAIN_PROVENANCE.json', 'retention-days: 1') @('PiliPlus_windows_', 'lib/scripts/patch.ps1', 'action-gh-release', 'write-all')
+Assert-PiliFile 'tool/windows_package.ps1' @('$pinnedCompiler', 'Hosted CI requires the verified pinned Inno Setup compiler.')
+Assert-PiliFile 'tool/windows_runtime.ps1' @('CMAKE_GENERATOR_INSTANCE', 'CMake generator instance not verified by vswhere', 'WINDOWS_TOOLCHAIN_PROVENANCE.json')
 $plan = & (Join-Path $root 'lib/scripts/patch.ps1') windows -WindowsPlan
 foreach ($group in 'framework', 'material_ui', 'cupertino_ui') {
     if (!$plan[$group]) { throw "No patches for $group" }

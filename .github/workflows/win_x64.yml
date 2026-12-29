@@ -15,12 +15,14 @@ on:
         type: string
         required: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   build-windows-app:
     runs-on: windows-2022
+    timeout-minutes: 45
+    permissions:
+      contents: read
     defaults:
       run:
         shell: pwsh
@@ -32,13 +34,39 @@ jobs:
       - name: Provision sealed R5 inputs
         env:
           R5_URL: ${{ vars.PILIDESK_R5_URL }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ($env:R5_URL -notmatch '^https://github\.com/[^/]+/[^/]+/releases/download/[^/]+/PiliDesk-R5-input\.zip$') {
-            throw 'Set PILIDESK_R5_URL to the approved, immutable R5 input asset.'
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+            throw 'Invalid GITHUB_REPOSITORY context.'
           }
-          $archive = Join-Path $env:RUNNER_TEMP 'PiliDesk-R5-input.zip'
-          curl.exe --proto '=https' --proto-redir '=https' -fLsS --retry 2 -o $archive $env:R5_URL
-          if ($LASTEXITCODE) { throw 'R5 asset fetch failed' }
+          $r5Dir = Join-Path $env:RUNNER_TEMP ('pilidesk-r5-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $r5Dir -Force | Out-Null
+          $archive = Join-Path $r5Dir 'PiliDesk-R5-input.zip'
+          if (-not [string]::IsNullOrWhiteSpace($env:R5_URL)) {
+            Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+            $r5Regex = '^https://github\.com/' + [regex]::Escape($env:GITHUB_REPOSITORY) + '/releases/download/(?!\.{1,2}/)[A-Za-z0-9._-]+/PiliDesk-R5-input\.zip$'
+            if ($env:R5_URL -notmatch $r5Regex) {
+              throw 'PILIDESK_R5_URL must point to an approved same-repository release asset named PiliDesk-R5-input.zip.'
+            }
+            curl.exe --proto '=https' --proto-redir '=https' -fLsS --retry 2 --connect-timeout 30 --max-time 300 -o $archive $env:R5_URL
+            if ($LASTEXITCODE) { throw 'R5 same-repository public release fetch failed' }
+          } else {
+            if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+              throw 'Missing job GH_TOKEN for authenticated same-repository R5 release download.'
+            }
+            gh release download 'r5-build-input' --repo $env:GITHUB_REPOSITORY --pattern 'PiliDesk-R5-input.zip' --dir $r5Dir
+            $ghExit = $LASTEXITCODE
+            Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+            if ($ghExit) { throw 'Authenticated same-repository R5 release asset download failed' }
+            $downloaded = @(Get-ChildItem -LiteralPath $r5Dir -File)
+            if ($downloaded.Count -ne 1 -or $downloaded[0].Name -cne 'PiliDesk-R5-input.zip') {
+              throw 'Expected exact single R5 asset PiliDesk-R5-input.zip'
+            }
+          }
+          if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
+            throw 'Missing downloaded R5 archive.'
+          }
           python -B ./tool/windows_r5.py --archive $archive
           if ($LASTEXITCODE) { throw 'R5 archive or material validation failed' }
       - name: Verify source and installer identity
@@ -53,15 +81,42 @@ jobs:
         env:
           PILIDESK_TAG: ${{ inputs.tag }}
         run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath 'build/windows/x64/CMakeCache.txt') {
+            throw 'Expected a fresh CMake build directory with no pre-existing CMakeCache.txt.'
+          }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $instances = @((& $vswhere -products Microsoft.VisualStudio.Product.Enterprise -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json | ConvertFrom-Json) | Where-Object { $_.isComplete -eq $true -and $_.installationVersion -match '^17\.' -and !$_.isPrerelease })
+          if ($LASTEXITCODE -or $instances.Count -ne 1) { throw 'Expected one complete preinstalled VS2022 Enterprise instance.' }
+          $env:CMAKE_GENERATOR_INSTANCE = $instances[0].installationPath
           ./tool/windows_inno.ps1 -ProvisionCI
           ./tool/windows.ps1 Package -Tag "$env:PILIDESK_TAG"
+          $provPath = 'build/windows/x64/WINDOWS_TOOLCHAIN_PROVENANCE.json'
+          if (!(Test-Path -LiteralPath $provPath -PathType Leaf)) {
+            throw 'Missing generated toolchain provenance report.'
+          }
+          $prov = Get-Content -LiteralPath $provPath -Raw | ConvertFrom-Json
+          if ($prov.vsProductId -cne 'Microsoft.VisualStudio.Product.Enterprise' -or
+              $prov.cmakeGenerator -cne 'Visual Studio 17 2022') {
+            throw "Unexpected hosted build toolchain: $($prov.vsProductId) / $($prov.cmakeGenerator)"
+          }
+          Write-Host 'Toolchain provenance (technical metadata only; Visual Studio / runner licensing is unassessed):'
+          Get-Content -LiteralPath $provPath -Raw | Write-Host
       - name: Keep local-build artifacts for review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          # Package generates and hashes native-source.zip. Recover its exact bytes from the sealed R5 input instead of duplicating 377 MB of artifact storage.
           name: PiliDesk-Windows-x64
+          retention-days: 1
           if-no-files-found: error
           path: |
             dist/PiliDesk_windows_*_x64_portable.zip
             dist/PiliDesk_windows_*_x64_setup.exe
-            dist/PiliDesk_windows_*_x64_native-source.zip
             dist/PiliDesk_windows_*_x64_SHA256SUMS.txt
+      - name: Keep toolchain provenance for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: PiliDesk-Windows-x64-provenance
+          retention-days: 1
+          if-no-files-found: error
+          path: build/windows/x64/WINDOWS_TOOLCHAIN_PROVENANCE.json
