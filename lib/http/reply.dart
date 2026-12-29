@@ -64,6 +64,7 @@ abstract final class ReplyHttp {
     required int type,
     bool isCheck = false,
   }) async {
+    final owner = Accounts.heartbeat;
     final res = await Request().get(
       Api.replyReplyList,
       queryParameters: {
@@ -72,9 +73,9 @@ abstract final class ReplyHttp {
         'pn': pageNum,
         'type': type,
         'sort': 1,
-        if (isLogin) 'csrf': Accounts.main.csrf,
+        if (isLogin && owner.isLogin) 'csrf': owner.csrf,
       },
-      options: !isLogin ? options : null,
+      options: !isLogin ? options : Options(extra: {'account': owner}),
     );
     if (res.data['code'] == 0) {
       ReplyReplyData replyData = ReplyReplyData.fromJson(res.data['data']);

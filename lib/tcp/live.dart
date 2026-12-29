@@ -205,7 +205,10 @@ class LiveMessageStream {
             return;
           }
           _pendingChannel = candidate;
-          await Future.any<void>([candidate.ready, _closed.future]);
+          await Future.any<void>([
+            candidate.ready,
+            _closed.future,
+          ]).timeout(const Duration(seconds: 10));
           if (!_active || !identical(_pendingChannel, candidate)) return;
           // Atomically transfer ownership of a ready candidate.
           _pendingChannel = null;
@@ -257,30 +260,51 @@ class LiveMessageStream {
     } catch (_) {}
   }
 
-  @pragma('vm:notify-debugger-on-exception')
-  void _processingData(Uint8List data) {
+  // Iterate exact frame boundaries rather than recursively assuming the
+  // remainder of a WebSocket message shares the first frame's protocol.
+  Iterable<(PackageHeaderRes, Uint8List)> _frames(Uint8List data) sync* {
+    var offset = 0;
+    while (_active && offset < data.length) {
+      final remaining = Uint8List.sublistView(data, offset);
+      final header = PackageHeaderRes.fromBytesData(remaining);
+      if (header == null || header.totalSize > remaining.length) return;
+      yield (
+        header,
+        Uint8List.sublistView(
+          remaining,
+          header.headerSize,
+          header.totalSize,
+        ),
+      );
+      offset += header.totalSize;
+    }
+  }
+
+  void _dispatchJson(Uint8List body) {
+    if (!_active || _eventListeners.isEmpty) return;
     try {
-      final subHeader = PackageHeaderRes.fromBytesData(data);
-      if (subHeader != null && subHeader.totalSize <= data.length) {
-        if (_eventListeners.isNotEmpty) {
-          final msgBody = jsonDecode(
-            utf8.decode(
-              Uint8List.sublistView(
-                data,
-                subHeader.headerSize,
-                subHeader.totalSize,
-              ),
-            ),
-          );
-          for (final f in _eventListeners) {
-            f(msgBody);
-          }
-        }
-        if (subHeader.totalSize < data.length) {
-          _processingData(Uint8List.sublistView(data, subHeader.totalSize));
+      final message = jsonDecode(utf8.decode(body));
+      for (final listener in List.of(_eventListeners)) {
+        if (!_active) return;
+        try {
+          listener(message);
+        } catch (_) {
+          // A single consumer must not discard other listeners or frames.
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      // A corrupt JSON body does not invalidate the next bounded frame.
+    }
+  }
+
+  void _processingData(Uint8List data) {
+    for (final (header, body) in _frames(data)) {
+      if (header.operationCode == 3) continue;
+      if (header.operationCode == 8) _heartBeat();
+      if (header.protocolVer == 0 || header.protocolVer == 1) {
+        _dispatchJson(body);
+      }
+    }
   }
 
   Future<void> _heartBeat() async {
@@ -322,39 +346,33 @@ class LiveMessageStream {
   @pragma('vm:notify-debugger-on-exception')
   void onData(dynamic data) {
     if (!_active || data is! Uint8List) return;
-    final header = PackageHeaderRes.fromBytesData(data);
-    if (header != null && header.totalSize <= data.length) {
-      //心跳包回复不用处理
-      if (header.operationCode == 3) return;
-      if (header.operationCode == 8) {
-        _heartBeat();
-      }
-      final List<int> decompressedData;
+    for (final (header, body) in _frames(data)) {
+      if (header.operationCode == 3) continue;
+      if (header.operationCode == 8) _heartBeat();
       try {
+        final List<int> decompressedData;
         switch (header.protocolVer) {
           case 0:
           case 1:
-            _processingData(data);
-            return;
+            _dispatchJson(body);
+            continue;
           case 2:
-            decompressedData = _zlib.convert(
-              Uint8List.sublistView(data, header.headerSize, header.totalSize),
-            );
+            decompressedData = _zlib.convert(body);
             break;
           case 3:
-            decompressedData = Request.brotli.convert(
-              Uint8List.sublistView(data, header.headerSize, header.totalSize),
-            );
-          //debugPrint('Body: ${utf8.decode()}');
+            decompressedData = Request.brotli.convert(body);
+            break;
           default:
-            return;
+            continue;
         }
         _processingData(
           decompressedData is Uint8List
               ? decompressedData
               : Uint8List.fromList(decompressedData),
         );
-      } catch (_) {}
+      } catch (_) {
+        // A malformed compressed packet cannot discard later outer frames.
+      }
     }
   }
 

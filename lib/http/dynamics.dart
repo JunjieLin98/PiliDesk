@@ -244,6 +244,7 @@ abstract final class DynamicsHttp {
     dynamic type,
     bool clearCookie = false,
   }) async {
+    final owner = Accounts.heartbeat;
     final res = await Request().get(
       Api.dynamicDetail,
       queryParameters: {
@@ -256,9 +257,11 @@ abstract final class DynamicsHttp {
         'web_location': '333.1330',
         'x-bili-device-req-json':
             '{"platform":"web","device":"pc","spmid":"333.1330"}',
-        if (!clearCookie && Accounts.main.isLogin) 'csrf': Accounts.main.csrf,
+        if (!clearCookie && owner.isLogin) 'csrf': owner.csrf,
       },
-      options: clearCookie ? ReplyHttp.options : null,
+      options: clearCookie
+          ? ReplyHttp.options
+          : Options(extra: {'account': owner}),
     );
     if (res.data['code'] == 0) {
       try {
