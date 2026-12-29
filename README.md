@@ -2,6 +2,8 @@
 
 基于 [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) 的独立非官方桌面客户端，优先适配 Windows。感谢上游作者和贡献者。本项目沿用 [GPL-3.0](LICENSE)，使用说明和构建方法见 [Windows x64 指南](PILIDESK.md) 及 [归属声明](NOTICE.md)。
 
+**发行状态：** PiliDesk Windows 安装包与便携版尚未正式发布。下方下载链接属于上游 PiliPlus。
+
 ## PiliPlus 上游原始说明
 
 以下截图、下载、反馈及赞助链接均属于上游项目。

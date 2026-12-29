@@ -48,6 +48,6 @@ pwsh -NoProfile -File tool/windows.ps1 Package -Tag $tag
 
 手动选择 `PiliDesk Windows x64` 工作流。GitHub 托管的 `windows-2022` 运行器使用预装 VS 2022 Enterprise，检查新 CMake 目录、实际生成器、编译器与 SDK、未修改微软签名运行库的来源及摘要，并固定 Inno Setup 6.7.4。技术来源证据不代替工具许可或再分发资格审查。工作流不自动创建标签或发布版本。
 
-短期 CI 工件包含安装程序、便携 ZIP、SHA-256 清单和独立的工具链来源 JSON。为避免重复占用工件存储，`native-source.zip` 在构建中仍会生成并计算摘要，但从封存 R5 输入中恢复完全相同的文件即可。审核时从同一次运行下载工件，提取对应的 R5 原生源码 ZIP，使用 `Get-FileHash -Algorithm SHA256` 核对清单中的每一项。对应的完整应用源码须与实际构建提交、标签及许可材料一并提供。
+公开仓库的 Actions 工件也可被外部登录用户下载，因此资格构建默认只上传 SHA-256 清单与工具链来源 JSON，不上传明文程序。维护者如需安装包进行私下验收，可在 `qualification_recipient` 输入中提供 Base64 编码的公有 PEM 证书；工作流使用 Git for Windows 自带的 OpenSSL，以 AES-256-GCM 和 RSA-OAEP SHA-256 将安装程序、便携 ZIP 与清单封装为 `PiliDesk-qualification.cms`。私钥须保存在维护者控制的本机，不得提交或上传。用该公有证书和私钥在本机执行 `openssl cms -decrypt -binary -inform DER -recip recipient-cert.pem -inkey recipient-key.pem -in PiliDesk-qualification.cms -out qualification.zip`，仅在命令成功后解包并验证摘要。`native-source.zip` 仍在构建中生成并计算摘要，从封存 R5 输入恢复相同文件即可，避免重复占用工件存储。完整应用源码和许可材料与实际构建提交及标签一并提供。
 
 仅在对应源码、第三方许可、再分发资格和实际安装验收均已确认后再提供公开应用下载。

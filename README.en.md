@@ -2,6 +2,8 @@
 
 An independent, unofficial Windows-first client based on [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus). Thanks to the upstream authors and contributors. See [GPL-3.0](LICENSE), [attribution](NOTICE.md) and the [Windows x64 build and usage guide](PILIDESK.md).
 
+**Release status:** PiliDesk Windows installer and portable binaries are not yet officially released. Download links below belong to upstream PiliPlus.
+
 ## Original PiliPlus documentation
 
 The screenshots, downloads, issue links and sponsorship information below belong to the upstream project.
