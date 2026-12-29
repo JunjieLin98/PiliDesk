@@ -316,6 +316,51 @@ void main() {
     expect(entry.isCompleted, isFalse);
     expect(service.downloadList, isEmpty);
   });
+  test(
+    'pause with a persistently locked record stops both streams and reports failure',
+    () async {
+      final file = File.fromUri(dir.uri.resolve('entry.json'));
+      expect(await service.updateUgcSegments(entry), isTrue);
+      media.video.add(Uint8List.fromList([1, 2]));
+      media.audio.add(Uint8List.fromList([5]));
+      await _until(() => entry.downloadedBytes == 2);
+      final before = await file.readAsString();
+      final handle = await file.open();
+      try {
+        service.waitDownloadQueue.add(entry);
+        final requests = media.requests.length;
+        await service.cancelDownload(isDelete: false, downloadNext: true);
+        expect(entry.status, DownloadStatus.failDownload);
+        expect(entry.isCompleted, isFalse);
+        expect(service.curDownload.value, same(entry));
+        expect(service.waitDownloadQueue.single, same(entry));
+        expect(service.downloadList, isEmpty);
+        expect(media.video.hasListener, isFalse);
+        expect(media.audio.hasListener, isFalse);
+        expect(media.requests.length, requests);
+        expect(await file.readAsString(), before);
+      } finally {
+        await handle.close();
+      }
+      await media.video.close();
+      await media.audio.close();
+      media = _Media();
+      Request.dio.httpClientAdapter = media;
+      await service.queueDownload(entry);
+      await _until(() => media.audio.hasListener && media.video.hasListener);
+      await finish(media.video, [1, 2, 3, 4]);
+      await finish(media.audio, [5, 6, 7]);
+      await _until(() => service.downloadList.isNotEmpty);
+      expect(service.downloadList.single, same(entry));
+      expect(entry.isCompleted, isTrue);
+      expect(service.waitDownloadQueue, isEmpty);
+      expect(
+        (await service.readEntryMetadata(entry.entryDirPath))?['is_completed'],
+        isTrue,
+      );
+    },
+    skip: !Platform.isWindows,
+  );
   test('pause cancels both transfers without fabricating completion', () async {
     media.video.add(Uint8List.fromList([1, 2]));
     media.audio.add(Uint8List.fromList([5]));

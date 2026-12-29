@@ -923,7 +923,17 @@ class DownloadService extends GetxService {
     if (!isDelete) {
       final entry = curDownload.value;
       if (entry != null) {
-        await _updateBiliDownloadEntryJson(entry);
+        try {
+          await _updateBiliDownloadEntryJson(entry);
+        } on FileSystemException catch (error, stack) {
+          // Both transfers have stopped. Keep this entry available for retry
+          // without suggesting that the progress snapshot was saved.
+          if (identical(curDownload.value, entry)) {
+            _updateCurStatus(DownloadStatus.failDownload);
+          }
+          if (kDebugMode) debugPrint('$error\n$stack');
+          return;
+        }
       }
     }
     if (isDelete) {
