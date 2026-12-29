@@ -138,19 +138,63 @@ class DownloadService extends GetxService {
 
   void initDownloadList() {
     if (_closing) return;
-    final root = downloadPath;
-    waitForInitialization = _downloadLock.synchronized(
-      () => _readDownloadList(root),
-    );
+    // Read the published root when our turn begins. A prior switch may still
+    // be validating another directory when a refresh is requested.
+    waitForInitialization = _downloadLock.synchronized(() async {
+      if (!_closing) await _readDownloadList(downloadPath);
+    });
   }
 
-  Future<void> _readDownloadList(String root) async {
-    await _stopActive(deleting: false);
+  /// A null selection resets the desktop preference to its default.
+  Future<bool> switchDownloadPath(String? selected) {
+    final result = _downloadLock.synchronized<bool>(() {
+      if (_closing) return false;
+      final root = selected ?? defDownloadPath;
+      if (!path.isAbsolute(root)) return false;
+      return _readDownloadList(
+        path.normalize(root),
+        switching: true,
+        reset: selected == null,
+      );
+    });
+    waitForInitialization = result.then<void>((_) {});
+    return result;
+  }
+
+  static Future<void> _probeDirectory(Directory dir) async {
+    // Test the operations we rely on without touching existing media.
+    final temp = await dir.createTemp('.pilidesk-check-');
+    final probe = File(path.join(temp.path, 'probe'));
+    try {
+      await probe.writeAsString('PiliDesk', flush: true);
+      if (await probe.readAsString() != 'PiliDesk') {
+        throw const FileSystemException('Download directory probe failed');
+      }
+    } finally {
+      if (probe.existsSync()) await probe.delete();
+      await temp.delete();
+    }
+  }
+
+  Future<bool> _readDownloadList(
+    String root, {
+    bool switching = false,
+    bool reset = false,
+  }) async {
     final completed = <BiliDownloadEntryInfo>[];
     final queued = <BiliDownloadEntryInfo>[];
     final dir = Directory(root);
     try {
       if (!dir.existsSync()) await dir.create(recursive: true);
+      if (switching) {
+        await _probeDirectory(dir);
+        if (path.equals(root, downloadPath)) {
+          if (reset) await GStorage.setting.delete(SettingBoxKey.downloadPath);
+          return true;
+        }
+      } else if (_active != null && !await _stopActive(deleting: false)) {
+        return false;
+      }
       await for (final page in dir.list(followLinks: false)) {
         if (page is! Directory) continue;
         await for (final child in page.list(followLinks: false)) {
@@ -171,6 +215,7 @@ class DownloadService extends GetxService {
               queued.add(item..isCompleted = false);
             }
           } catch (e) {
+            if (switching && e is FileSystemException) rethrow;
             // A bad record must not hide other downloads.
             if (kDebugMode) {
               debugPrint('Invalid download record: ${e.runtimeType}');
@@ -178,11 +223,31 @@ class DownloadService extends GetxService {
           }
         }
       }
-    } on FileSystemException catch (error) {
-      if (kDebugMode) {
-        debugPrint('Cannot scan downloads: ${error.osError?.errorCode}');
+      if (_closing) return false;
+      if (switching) {
+        // Invalid destinations must not even interrupt the old streams. Once
+        // validated, require a durable pause before committing the preference.
+        if (_active != null) {
+          if (!await _stopActive(deleting: false)) return false;
+          // An external drive may disappear while Windows holds the old
+          // record open. Never recreate the target during this final check.
+          await _probeDirectory(dir);
+        }
+        if (_closing || !dir.existsSync()) return false;
+        if (reset) {
+          await GStorage.setting.delete(SettingBoxKey.downloadPath);
+        } else {
+          await GStorage.setting.put(SettingBoxKey.downloadPath, root);
+        }
+        downloadPath = root;
       }
-      return;
+    } catch (error) {
+      // Hive rolls back failed writes. Keep the previous published snapshot
+      // and any paused entry available for retry.
+      if (kDebugMode) {
+        debugPrint('Cannot load download directory: ${error.runtimeType}');
+      }
+      return false;
     }
     for (final entry in downloadList.followedBy(waitDownloadQueue)) {
       _revoke(entry, removed: true);
@@ -194,6 +259,7 @@ class DownloadService extends GetxService {
       ..addAll(completed);
     waitDownloadQueue.assignAll(queued);
     flagNotifier.refresh();
+    return true;
   }
 
   bool _hasMedia(BiliDownloadEntryInfo entry) {

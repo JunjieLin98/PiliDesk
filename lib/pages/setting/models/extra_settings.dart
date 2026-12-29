@@ -276,57 +276,86 @@ List<SettingsModel> get extraSettings => [
 ];
 
 void _showDownPathDialog(BuildContext context, VoidCallback setState) {
+  var busy = false;
+  var failed = false;
   showDialog(
     context: context,
-    builder: (context) => SimpleDialog(
-      clipBehavior: Clip.hardEdge,
-      contentPadding: const EdgeInsets.symmetric(vertical: 12),
-      children: [
-        DialogOption(
-          onPressed: () {
-            Get.back();
-            PathUtils.openDir(downloadPath);
-          },
-          child: const Text('打开'),
-        ),
-        DialogOption(
-          onPressed: () {
-            Get.back();
-            Utils.copyText(downloadPath);
-          },
-          child: const Text('复制', style: TextStyle(fontSize: 14)),
-        ),
-        DialogOption(
-          onPressed: () {
-            Get.back();
-            final defPath = defDownloadPath;
-            if (downloadPath == defPath) return;
-            downloadPath = defPath;
-            setState();
-            Get.find<DownloadService>().initDownloadList();
-            GStorage.setting.delete(SettingBoxKey.downloadPath);
-          },
-          child: const Text('重置', style: TextStyle(fontSize: 14)),
-        ),
-        DialogOption(
-          onPressed: () async {
-            Get.back();
-            final uri = await FilePicker.pickDirectory(
-              initialDirectory: Directory(downloadPath).existsSync()
-                  ? downloadPath
-                  : null,
-            );
-            if (uri == null) return;
-            final path = uri.toFilePath();
-            if (path == downloadPath) return;
-            downloadPath = path;
-            setState();
-            Get.find<DownloadService>().initDownloadList();
-            GStorage.setting.put(SettingBoxKey.downloadPath, path);
-          },
-          child: const Text('设置新路径', style: TextStyle(fontSize: 14)),
-        ),
-      ],
+    builder: (dialog) => StatefulBuilder(
+      builder: (dialog, refresh) {
+        Future<void> change({required bool reset}) async {
+          if (busy) return;
+          refresh(() {
+            failed = false;
+            busy = true;
+          });
+          try {
+            String? selected;
+            if (!reset) {
+              final uri = await FilePicker.pickDirectory(
+                initialDirectory: Directory(downloadPath).existsSync()
+                    ? downloadPath
+                    : null,
+              );
+              if (uri == null || !dialog.mounted) return;
+              selected = uri.toFilePath();
+            }
+            if (await Get.find<DownloadService>().switchDownloadPath(selected)) {
+              if (context.mounted) setState();
+              if (dialog.mounted) Navigator.of(dialog).pop();
+            } else {
+              failed = true;
+            }
+          } on Exception {
+            failed = true;
+          } finally {
+            if (dialog.mounted) refresh(() => busy = false);
+          }
+        }
+
+        return SimpleDialog(
+          clipBehavior: Clip.hardEdge,
+          contentPadding: const EdgeInsets.symmetric(vertical: 12),
+          children: [
+            if (busy)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('正在检查缓存路径…'),
+              )
+            else ...[
+              if (failed)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(
+                    '切换失败，原路径已保留。请检查文件夹读写权限或文件占用后重试。',
+                    style: TextStyle(color: Theme.of(dialog).colorScheme.error),
+                  ),
+                ),
+              DialogOption(
+                onPressed: () {
+                  Navigator.of(dialog).pop();
+                  PathUtils.openDir(downloadPath);
+                },
+                child: const Text('打开'),
+              ),
+              DialogOption(
+                onPressed: () {
+                  Navigator.of(dialog).pop();
+                  Utils.copyText(downloadPath);
+                },
+                child: const Text('复制', style: TextStyle(fontSize: 14)),
+              ),
+              DialogOption(
+                onPressed: () => change(reset: true),
+                child: const Text('重置', style: TextStyle(fontSize: 14)),
+              ),
+              DialogOption(
+                onPressed: () => change(reset: false),
+                child: const Text('设置新路径', style: TextStyle(fontSize: 14)),
+              ),
+            ],
+          ],
+        );
+      },
     ),
   );
 }

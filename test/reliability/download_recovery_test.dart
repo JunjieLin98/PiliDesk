@@ -729,4 +729,149 @@ void main() {
       },
     );
   }
+
+  test(
+    'unwritable selection leaves the current streams and setting intact',
+    () async {
+      final a = await add(40);
+      await GStorage.setting.put(SettingBoxKey.downloadPath, root.path);
+      adapter.stallVideo = true;
+      await service.queueDownload(a);
+      await _until(() => adapter.pausedStream.hasListener);
+      final invalid = File.fromUri(root.uri.resolve('not-a-folder'));
+      await invalid.writeAsString('untouched');
+      expect(await service.switchDownloadPath(invalid.path), isFalse);
+      expect(await service.switchDownloadPath('relative'), isFalse);
+      await service.waitForInitialization;
+      expect(await invalid.readAsString(), 'untouched');
+      expect(downloadPath, root.path);
+      expect(GStorage.setting.get(SettingBoxKey.downloadPath), root.path);
+      expect(service.curDownload.value, same(a));
+      expect(service.waitDownloadQueue.single, same(a));
+      expect(adapter.pausedStream.hasListener, isTrue);
+    },
+  );
+
+  test(
+    'a Windows lock blocking pause aborts switching and permits retry',
+    () async {
+      final a = await add(41);
+      await GStorage.setting.put(SettingBoxKey.downloadPath, root.path);
+      final destination = await root.createTemp('other-');
+      adapter.stallVideo = true;
+      await service.queueDownload(a);
+      await _until(() => adapter.pausedStream.hasListener);
+      final record = File.fromUri(
+        Directory(a.entryDirPath).uri.resolve('entry.json'),
+      );
+      final prior = await record.readAsString();
+      final handle = await record.open();
+      try {
+        expect(await service.switchDownloadPath(destination.path), isFalse);
+        expect(await record.readAsString(), prior);
+        expect(downloadPath, root.path);
+        expect(GStorage.setting.get(SettingBoxKey.downloadPath), root.path);
+        expect(service.waitDownloadQueue.single, same(a));
+        expect(service.curDownload.value, same(a));
+        expect(a.status, DownloadStatus.failDownload);
+      } finally {
+        await handle.close();
+      }
+      expect(await service.switchDownloadPath(destination.path), isTrue);
+      expect(downloadPath, destination.path);
+      expect(
+        GStorage.setting.get(SettingBoxKey.downloadPath),
+        destination.path,
+      );
+      expect(service.curDownload.value, isNull);
+      expect(service.waitDownloadQueue, isEmpty);
+      expect(record.existsSync(), isTrue);
+      expect(destination.listSync(), isEmpty);
+    },
+    skip: !Platform.isWindows,
+  );
+
+  test(
+    'queued switches, failure and rescan publish only matching snapshots',
+    () async {
+      final a = await add(42);
+      final source = root;
+      final other = await root.createTemp('other-');
+      final invalid = File.fromUri(root.uri.resolve('file'));
+      await invalid.create();
+      root = other;
+      final b = await add(43, queue: false);
+      final c = await add(44, queue: false);
+      root = source;
+      final media = File(FileSource.fromEntry(c).videoSource);
+      await media.create(recursive: true);
+      await media.writeAsBytes([7, 8, 9, 10]);
+      final record = File.fromUri(
+        Directory(c.entryDirPath).uri.resolve('entry.json'),
+      );
+      await record.writeAsString(
+        jsonEncode(c.toJson()..['is_completed'] = true),
+      );
+      final snapshots = <String>[];
+      service.flagNotifier.add(() {
+        expect(GStorage.setting.get(SettingBoxKey.downloadPath), downloadPath);
+        snapshots.add(downloadPath);
+      });
+      final first = service.switchDownloadPath(other.path);
+      final second = service.switchDownloadPath(invalid.path);
+      service.initDownloadList();
+      await service.waitForInitialization;
+      expect(await first, isTrue);
+      expect(await second, isFalse);
+      expect(snapshots, [other.path, other.path]);
+      expect(service.waitDownloadQueue.single.cid, b.cid);
+      expect(service.downloadList.single.cid, c.cid);
+      await service.queueDownload(a);
+      expect(adapter.preparations, isEmpty);
+      expect(await service.switchDownloadPath(source.path), isTrue);
+      expect(service.waitDownloadQueue.single.cid, a.cid);
+      expect(service.downloadList, isEmpty);
+      expect(await media.readAsBytes(), [7, 8, 9, 10]);
+      expect(
+        other.listSync().map(
+          (f) => f.uri.pathSegments.where((e) => e.isNotEmpty).last,
+        ),
+        ['42'],
+      );
+    },
+  );
+
+  test(
+    'losing a destination while Windows drains the old entry aborts publication',
+    () async {
+      final a = await add(45);
+      await GStorage.setting.put(SettingBoxKey.downloadPath, root.path);
+      final destination = await root.createTemp('removable-');
+      adapter.stallVideo = true;
+      await service.queueDownload(a);
+      await _until(() => adapter.pausedStream.hasListener);
+      final dir = Directory(a.entryDirPath);
+      final record = File.fromUri(dir.uri.resolve('entry.json'));
+      final handle = await record.open();
+      final pending = service.switchDownloadPath(destination.path);
+      try {
+        await _until(
+          () => dir.listSync().any(
+            (e) => e.path.contains('.pilidesk-entry-'),
+          ),
+        );
+        await destination.delete();
+      } finally {
+        await handle.close();
+      }
+      expect(await pending, isFalse);
+      expect(downloadPath, root.path);
+      expect(GStorage.setting.get(SettingBoxKey.downloadPath), root.path);
+      expect(service.waitDownloadQueue.single, same(a));
+      expect(service.curDownload.value, same(a));
+      expect(a.status, DownloadStatus.pause);
+      expect(record.existsSync(), isTrue);
+    },
+    skip: !Platform.isWindows,
+  );
 }
