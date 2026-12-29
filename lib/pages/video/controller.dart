@@ -172,6 +172,17 @@ class VideoDetailController extends GetxController
 
   void leavePlayback() => _session.release();
 
+  /// Route obscuration must pause the actual owned player, even when the
+  /// view's optional listener handle was never initialized (manual play).
+  Future<void> suspendPlayback() {
+    if (!ownsPlayback) return Future.value();
+    playerStatus = plPlayerController.playerStatus;
+    brightness = plPlayerController.brightness.value;
+    final paused = plPlayerController.pause();
+    leavePlayback();
+    return paused;
+  }
+
   late VideoItem firstVideo;
   String? videoUrl;
   String? audioUrl;

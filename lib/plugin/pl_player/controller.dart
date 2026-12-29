@@ -709,6 +709,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   final _playback = PlaybackQueue();
   bool get processing => _playback.processing;
   bool get sourceReady => _playback.ready;
+  Object? get keyboardSourceOwner => _playback.source;
   PlaybackSession claimPlayback({VoidCallback? onRelease}) =>
       _playback.claim(onRelease: onRelease);
 
@@ -773,6 +774,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         _clearPreview();
       }
       cancelLongPressTimer();
+      // Held-key and gesture state belongs to the old media source.
+      if (longPressStatus.value) {
+        longPressStatus.value = false;
+        _playbackSpeed.value = lastPlaybackSpeed;
+      }
+      isSeeking.value = false;
       await _createVideoController(source, dataSource, seekTo, volume, rotate);
       if (!source.active) return;
       final player = _videoPlayerController;
@@ -1411,10 +1418,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 设置长按倍速状态 live模式下禁用
   Future<void> setLongPressStatus(bool val) async {
-    if (isLive) {
-      return;
-    }
-    if (controlsLock.value) {
+    if (val && (isLive || controlsLock.value)) {
       return;
     }
     if (longPressStatus.value == val) {
@@ -1431,7 +1435,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     } else {
       // if (kDebugMode) debugPrint('$playbackSpeed');
       longPressStatus.value = val;
-      await setPlaybackSpeed(lastPlaybackSpeed);
+      if (!isLive) await setPlaybackSpeed(lastPlaybackSpeed);
     }
   }
 

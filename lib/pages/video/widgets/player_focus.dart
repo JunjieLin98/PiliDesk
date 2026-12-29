@@ -15,7 +15,7 @@ import 'package:flutter/services.dart'
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:material_ui/material_ui.dart';
 
-class PlayerFocus extends StatelessWidget {
+class PlayerFocus extends StatefulWidget {
   const PlayerFocus({
     super.key,
     required this.child,
@@ -35,33 +35,239 @@ class PlayerFocus extends StatelessWidget {
   final ValueGetter<bool>? onSkipSegment;
   final VoidCallback? onRefresh;
 
-  static bool _shouldHandle(LogicalKeyboardKey logicalKey) {
-    return logicalKey == LogicalKeyboardKey.tab ||
-        logicalKey == LogicalKeyboardKey.arrowLeft ||
-        logicalKey == LogicalKeyboardKey.arrowRight ||
-        logicalKey == LogicalKeyboardKey.arrowUp ||
-        logicalKey == LogicalKeyboardKey.arrowDown;
+  @override
+  State<PlayerFocus> createState() => _PlayerFocusState();
+}
+
+class _PlayerFocusState extends State<PlayerFocus> with WidgetsBindingObserver {
+  PlPlayerController get plPlayerController => widget.plPlayerController;
+  CommonIntroController? get introController => widget.introController;
+  VoidCallback get onSendDanmaku => widget.onSendDanmaku;
+  ValueGetter<bool>? get canPlay => widget.canPlay;
+  ValueGetter<bool>? get onSkipSegment => widget.onSkipSegment;
+  VoidCallback? get onRefresh => widget.onRefresh;
+
+  // Only the keyboard key that initiated an operation may release it.
+  // Use the controller's timer slot so source changes can cancel it too.
+  LogicalKeyboardKey? _arrowKey;
+  Timer? _arrowTimer;
+  Object? _arrowSource;
+  bool _keyboardSeeking = false;
+  bool _keyboardFastForward = false;
+  LogicalKeyboardKey? _tripleKey;
+
+  static bool _isArrow(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.arrowLeft ||
+      key == LogicalKeyboardKey.arrowRight ||
+      key == LogicalKeyboardKey.arrowUp ||
+      key == LogicalKeyboardKey.arrowDown;
+
+  static bool _isTriple(LogicalKeyboardKey key) =>
+      key == LogicalKeyboardKey.keyQ || key == LogicalKeyboardKey.keyR;
+
+  static bool _windowsBlocked(LogicalKeyboardKey key) {
+    if (!Platform.isWindows) return false;
+    final keyboard = HardwareKeyboard.instance;
+    return WindowsKeys.editing ||
+        key == LogicalKeyboardKey.tab ||
+        SmartDialog.checkExist() ||
+        keyboard.isControlPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isMetaPressed;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didUpdateWidget(covariant PlayerFocus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.plPlayerController, plPlayerController) ||
+        !identical(oldWidget.introController, introController)) {
+      _cancelHeld(oldWidget.plPlayerController, oldWidget.introController);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) {
+      _cancelHeld(plPlayerController, introController);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _cancelHeld(plPlayerController, introController);
+    super.dispose();
+  }
+
+  void _releaseArrow(PlPlayerController player, {required bool commit}) {
+    final key = _arrowKey;
+    if (key == null) return;
+    final timer = _arrowTimer;
+    final ownsTimer = timer != null && identical(player.longPressTimer, timer);
+    final sameSource = identical(_arrowSource, player.keyboardSourceOwner);
+    final ownsSeek = _keyboardSeeking;
+    final ownsFastForward = _keyboardFastForward;
+    _arrowKey = null;
+    _arrowTimer = null;
+    _arrowSource = null;
+    _keyboardSeeking = _keyboardFastForward = false;
+    timer?.cancel();
+    if (ownsTimer) player.cancelLongPressTimer();
+    if (!sameSource) return;
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      if (commit &&
+          !player.isLive &&
+          player.videoPlayerController != null &&
+          ownsTimer) {
+        player.multiBackwardEnd();
+      } else if (ownsSeek && player.isSeeking.value) {
+        player.onSeekEnd();
+      }
+    } else if (key == LogicalKeyboardKey.arrowRight) {
+      if (ownsFastForward && player.longPressStatus.value) {
+        unawaited(player.setLongPressStatus(false));
+      } else if (commit &&
+          (ownsTimer || ownsFastForward) &&
+          !player.isLive &&
+          player.videoPlayerController != null &&
+          !player.longPressStatus.value) {
+        player.onForward(player.fastForBackwardDuration);
+      }
+    }
+  }
+
+  void _cancelTriple(CommonIntroController? intro) {
+    if (_tripleKey == null) return;
+    _tripleKey = null;
+    intro?.onCancelTriple();
+  }
+
+  void _cancelHeld(PlPlayerController player, CommonIntroController? intro) {
+    _releaseArrow(player, commit: false);
+    _cancelTriple(intro);
   }
 
   @override
   Widget build(BuildContext context) {
     return Focus(
       autofocus: true,
+      onFocusChange: (focused) {
+        if (!focused) _cancelHeld(plPlayerController, introController);
+      },
       onKeyEvent: (node, event) {
-        if (Platform.isWindows &&
-            (WindowsKeys.editing ||
-                event.logicalKey == LogicalKeyboardKey.tab ||
-                SmartDialog.checkExist())) {
+        final key = event.logicalKey;
+        final blocked = _windowsBlocked(key);
+        // Key-up must be allowed to release keyboard-owned state even if
+        // focus has moved into an editor, a dialog, or a modifier is held.
+        if (event is KeyUpEvent && _arrowKey == key) {
+          _releaseArrow(plPlayerController, commit: !blocked);
+          return blocked ? KeyEventResult.ignored : KeyEventResult.handled;
+        }
+        if (event is KeyUpEvent && _tripleKey == key) {
+          _tripleKey = null;
+          introController?.onCancelTriple(
+            !blocked && key == LogicalKeyboardKey.keyQ,
+          );
+          return blocked ? KeyEventResult.ignored : KeyEventResult.handled;
+        }
+        if (blocked) {
+          _cancelHeld(plPlayerController, introController);
           return KeyEventResult.ignored;
         }
+        if (_isArrow(key)) {
+          if (event is KeyDownEvent) _startArrow(key);
+          return KeyEventResult.handled;
+        }
+        if (_isTriple(key)) {
+          if (event is KeyDownEvent) _startTriple(key);
+          return KeyEventResult.handled;
+        }
+        if (event is KeyDownEvent) _cancelTriple(introController);
         final handled = _handleKey(context, event);
-        if (handled || _shouldHandle(event.logicalKey)) {
+        if (handled || key == LogicalKeyboardKey.tab) {
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
       },
-      child: child,
+      child: widget.child,
     );
+  }
+
+  void _startArrow(LogicalKeyboardKey key) {
+    _cancelTriple(introController);
+    if (_arrowKey == key || !hasPlayer) return;
+    final player = plPlayerController;
+    final horizontal =
+        key == LogicalKeyboardKey.arrowLeft ||
+        key == LogicalKeyboardKey.arrowRight;
+    if (horizontal && player.isLive) return;
+    _releaseArrow(player, commit: false);
+    if (key == LogicalKeyboardKey.arrowRight && player.longPressStatus.value) {
+      return; // A touch/other gesture owns fast-forward.
+    }
+    _arrowKey = key;
+    _arrowSource = player.keyboardSourceOwner;
+    player.cancelLongPressTimer();
+    late final Timer timer;
+    bool ownsTimer() =>
+        _arrowKey == key &&
+        identical(player.longPressTimer, timer) &&
+        identical(plPlayerController, player) &&
+        identical(_arrowSource, player.keyboardSourceOwner);
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      final increase = key == LogicalKeyboardKey.arrowUp;
+      _setVolume(isIncrease: increase);
+      timer = Timer.periodic(const Duration(milliseconds: 150), (_) {
+        if (ownsTimer()) {
+          _setVolume(isIncrease: increase);
+        } else {
+          timer.cancel();
+        }
+      });
+    } else if (key == LogicalKeyboardKey.arrowLeft) {
+      player
+        ..hidePreviewIfNeeded()
+        ..seekPosition.value = player.position.value;
+      timer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+        if (ownsTimer()) {
+          _keyboardSeeking = true;
+          player.multiBackwardStart();
+        } else {
+          timer.cancel();
+        }
+      });
+    } else {
+      timer = Timer(const Duration(milliseconds: 200), () {
+        if (!ownsTimer()) return;
+        player.cancelLongPressTimer();
+        _keyboardFastForward = true;
+        unawaited(player.setLongPressStatus(true));
+      });
+    }
+    _arrowTimer = player.longPressTimer = timer;
+  }
+
+  void _startTriple(LogicalKeyboardKey key) {
+    if (HardwareKeyboard.instance.isMetaPressed) {
+      if (key == LogicalKeyboardKey.keyQ && Platform.isMacOS) exit(0);
+      return;
+    }
+    if (plPlayerController.isLive) {
+      onRefresh?.call();
+      return;
+    }
+    final intro = introController;
+    if (intro == null || _tripleKey == key) return;
+    _cancelTriple(intro);
+    _tripleKey = key;
+    intro.onStartTriple();
   }
 
   bool get isFullScreen => plPlayerController.isFullScreen.value;
@@ -89,111 +295,13 @@ class PlayerFocus extends StatelessWidget {
     SmartDialog.showToast('${newSpeed ?? speed}x播放');
   }
 
-  void _updateVolume(KeyEvent event, {required bool isIncrease}) {
-    if (event is KeyDownEvent) {
-      if (hasPlayer) {
-        _setVolume(isIncrease: isIncrease);
-        plPlayerController
-          ..longPressTimer?.cancel()
-          ..longPressTimer = Timer.periodic(
-            const Duration(milliseconds: 150),
-            (_) => _setVolume(isIncrease: isIncrease),
-          );
-      }
-    } else if (event is KeyUpEvent) {
-      plPlayerController.cancelLongPressTimer();
-    }
-  }
-
   bool _handleKey(BuildContext context, KeyEvent event) {
     final key = event.logicalKey;
-
-    final isKeyQ = key == LogicalKeyboardKey.keyQ;
-    if (isKeyQ || key == LogicalKeyboardKey.keyR) {
-      if (HardwareKeyboard.instance.isMetaPressed) {
-        if (isKeyQ && Platform.isMacOS) {
-          exit(0);
-        }
-        return true;
-      }
-      if (event is KeyDownEvent) {
-        if (plPlayerController.isLive) {
-          onRefresh?.call();
-        } else {
-          introController!.onStartTriple();
-        }
-      } else if (event is KeyUpEvent && !plPlayerController.isLive) {
-        introController!.onCancelTriple(isKeyQ);
-      }
-      return true;
-    } else if (event is KeyDownEvent) {
-      if (introController?.isTripling ?? false) {
-        introController!.onCancelTriple();
-      }
-    }
-
-    final isArrowUp = key == LogicalKeyboardKey.arrowUp;
-    if (isArrowUp || key == LogicalKeyboardKey.arrowDown) {
-      _updateVolume(event, isIncrease: isArrowUp);
-      return true;
-    }
-
-    if (key == .arrowLeft) {
-      if (!plPlayerController.isLive) {
-        if (event is KeyDownEvent) {
-          if (hasPlayer) {
-            plPlayerController
-              ..hidePreviewIfNeeded()
-              ..seekPosition.value = plPlayerController.position.value
-              ..longPressTimer?.cancel()
-              ..longPressTimer = Timer.periodic(
-                const Duration(milliseconds: 200),
-                plPlayerController.multiBackwardStart,
-              );
-          }
-        } else if (event is KeyUpEvent) {
-          plPlayerController.cancelLongPressTimer();
-          if (hasPlayer) {
-            plPlayerController.multiBackwardEnd();
-          }
-        }
-      }
-      return true;
-    }
-
-    if (key == LogicalKeyboardKey.arrowRight) {
-      if (!plPlayerController.isLive) {
-        if (event is KeyDownEvent) {
-          if (hasPlayer && !plPlayerController.longPressStatus.value) {
-            plPlayerController
-              ..longPressTimer?.cancel()
-              ..longPressTimer = Timer(
-                const Duration(milliseconds: 200),
-                () => plPlayerController
-                  ..cancelLongPressTimer()
-                  ..setLongPressStatus(true),
-              );
-          }
-        } else if (event is KeyUpEvent) {
-          plPlayerController.cancelLongPressTimer();
-          if (hasPlayer) {
-            if (plPlayerController.longPressStatus.value) {
-              plPlayerController.setLongPressStatus(false);
-            } else {
-              plPlayerController.onForward(
-                plPlayerController.fastForBackwardDuration,
-              );
-            }
-          }
-        }
-      }
-      return true;
-    }
 
     if (event is KeyDownEvent) {
       switch (key) {
         case LogicalKeyboardKey.space:
-          if (plPlayerController.isLive || canPlay!()) {
+          if (plPlayerController.isLive || (canPlay?.call() ?? false)) {
             if (hasPlayer) {
               plPlayerController.onDoubleTapCenter();
             }

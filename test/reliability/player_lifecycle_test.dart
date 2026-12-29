@@ -11,6 +11,13 @@ import 'controlled_player.dart';
 import 'offline_http.dart';
 import 'power_isolation.dart';
 
+class RatePlayer extends ControlledPlayer {
+  @override
+  Future<void> setRate(double rate, {bool synchronized = true}) async {
+    state.rate = rate;
+  }
+}
+
 void main() {
   OfflineHttp(anonymous: true);
   late ControlledPlayer native;
@@ -37,7 +44,7 @@ void main() {
   setUp(() {
     isolatePowerControls();
     published = [];
-    native = ControlledPlayer();
+    native = RatePlayer();
     controller = PlPlayerController.getInstance()..attachHeadlessPlayer(native);
   });
   tearDown(() async {
@@ -192,4 +199,31 @@ void main() {
       },
     );
   }
+
+  test(
+    'releasing held speed while locked restores the actual native rate',
+    () async {
+      await open(controller.claimPlayback(), 'A');
+      await controller.play(hideControls: false);
+      final normal = controller.playbackSpeed;
+      await controller.setLongPressStatus(true);
+      expect(controller.longPressStatus.value, isTrue);
+      controller.controlsLock.value = true;
+      await controller.setLongPressStatus(false);
+      expect(controller.longPressStatus.value, isFalse);
+      expect(native.state.rate, normal);
+    },
+  );
+  test('new source does not inherit old held speed or seek state', () async {
+    await open(controller.claimPlayback(), 'A');
+    await controller.play(hideControls: false);
+    final normal = controller.playbackSpeed;
+    await controller.setLongPressStatus(true);
+    expect(controller.longPressStatus.value, isTrue);
+    controller.isSeeking.value = true;
+    await open(controller.claimPlayback(), 'B');
+    expect(controller.longPressStatus.value, isFalse);
+    expect(controller.isSeeking.value, isFalse);
+    expect(native.state.rate, normal);
+  });
 }

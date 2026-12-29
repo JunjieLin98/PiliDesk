@@ -407,16 +407,17 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
 
     videoDetailController
       ..videoState.value = false
-      ..cancelBlockListener()
-      ..playerStatus = plPlayerController?.playerStatus
-      ..brightness = plPlayerController?.brightness.value;
-    if (plPlayerController != null) {
-      plPlayerController!
-        ..removeStatusLister(playerListener)
-        ..removePositionListener(positionListener)
-        ..pause();
-    }
-    videoDetailController.leavePlayback();
+      ..cancelBlockListener();
+    plPlayerController
+      ?..removeStatusLister(playerListener)
+      ..removePositionListener(positionListener);
+    unawaited(
+      videoDetailController.suspendPlayback().catchError((Object error) {
+        if (kDebugMode) {
+          debugPrint('Unable to pause hidden video: ${error.runtimeType}');
+        }
+      }),
+    );
   }
 
   @override

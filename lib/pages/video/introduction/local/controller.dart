@@ -22,6 +22,19 @@ class LocalIntroController extends CommonIntroController {
   @override
   void actionLikeVideo() {}
 
+  // Downloaded files are not an online transaction context.
+  @override
+  void actionCoinVideo() {}
+
+  @override
+  Future<void> viewLater() async {}
+
+  @override
+  void onStartTriple() {}
+
+  @override
+  void onCancelTriple([bool isTapUp = false]) {}
+
   @override
   void actionShareVideo(context) {}
 

@@ -10,6 +10,8 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'offline_http.dart';
+import 'controlled_player.dart';
+import 'power_isolation.dart';
 
 Response<dynamic> source(RequestOptions request, String id, int start) =>
     Response(
@@ -131,6 +133,34 @@ void main() {
       await t.pump(const Duration(milliseconds: 30));
       await load;
       expect(detail.videoUrl, isNull);
+    },
+  );
+
+  testWidgets(
+    'obscured manual play pauses the actual source before ownership release',
+    (t) async {
+      isolatePowerControls();
+      final detail = await mount(t);
+      final player = detail.plPlayerController;
+      final native = ControlledPlayer();
+      player
+        ..attachHeadlessPlayer(native)
+        ..enableHeart = false;
+      detail.vttSubtitlesIndex.value = -2;
+      http.respond = (options) => source(options, 'manual', 7000);
+      final prepare = detail.queryVideoUrl();
+      await t.pump(const Duration(milliseconds: 30));
+      await prepare;
+      await detail.playerInit(autoplay: false);
+      expect(detail.ownsPlayback, isTrue);
+      await player.play(hideControls: false);
+      expect(native.state.playing, isTrue);
+      final pause = detail.suspendPlayback();
+      expect(detail.ownsPlayback, isFalse);
+      await pause;
+      expect(native.state.playing, isFalse);
+      expect(native.calls.last, 'pause');
+      await unmount(t, detail);
     },
   );
 }
