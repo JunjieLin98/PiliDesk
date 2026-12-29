@@ -1647,4 +1647,86 @@ void main() {
     }
     expect(media.readAsBytesSync(), [1, 2, 3, 4]);
   });
+
+  for (final replacementMid in [222, 111]) {
+    test(
+      'committed local deletion survives video role replacement $replacementMid',
+      () async {
+        final saved = Accounts.video;
+        Accounts.accountMode[AccountType.video.index] = accountFixture(111);
+        try {
+          final a = await add(104);
+          await service.queueDownload(a);
+          await _until(() => service.downloadList.isNotEmpty);
+          expect(a.isCompleted, isTrue);
+          expect(service.downloadList.single, same(a));
+          Accounts.accountMode[AccountType.video.index] = accountFixture(
+            replacementMid,
+          );
+          expect(
+            await service.deleteDownload(entry: a, removeList: true),
+            isTrue,
+          );
+          expect(Directory(a.entryDirPath).existsSync(), isFalse);
+          expect(service.downloadList, isEmpty);
+        } finally {
+          Accounts.accountMode[AccountType.video.index] = saved;
+        }
+      },
+    );
+  }
+
+  test('committed local item accepts a new explicit metadata request after a video ABA', () async {
+    final saved = Accounts.video;
+    final owner = accountFixture(111);
+    Accounts.accountMode[AccountType.video.index] = owner;
+    try {
+      final a = await add(105);
+      await service.queueDownload(a);
+      await _until(() => service.downloadList.isNotEmpty);
+      Accounts.accountMode[AccountType.video.index] = accountFixture(222);
+      Accounts.accountMode[AccountType.video.index] = owner;
+      tracks([track(7)], 'fresh');
+      expect(await service.updatePlayInfo(a), isTrue);
+      expect(await File(local(a).path).readAsString(), contains('fresh'));
+    } finally {
+      Accounts.accountMode[AccountType.video.index] = saved;
+    }
+  });
+
+  test('account scope still fences a Windows completion waiting to rename before ABA', () async {
+    final saved = Accounts.video;
+    final owner = accountFixture(111);
+    Accounts.accountMode[AccountType.video.index] = owner;
+    try {
+      final entry = await add(106);
+      adapter.stallVideo = true;
+      await service.queueDownload(entry);
+      await _until(() => adapter.pausedStream.hasListener);
+      final dir = Directory(entry.entryDirPath);
+      final record = File.fromUri(dir.uri.resolve('entry.json'));
+      final locked = await record.open();
+      try {
+        adapter.pausedStream.add(Uint8List.fromList([1, 2, 3, 4]));
+        await adapter.pausedStream.close();
+        await _until(
+          () => dir.listSync().any((f) => f.path.contains('.pilidesk-entry-')),
+        );
+        Accounts.accountMode[AccountType.video.index] = accountFixture(222);
+        Accounts.accountMode[AccountType.video.index] = owner;
+      } finally {
+        await locked.close();
+      }
+      await _until(() => entry.status == DownloadStatus.pause);
+      expect(entry.isCompleted, isFalse);
+      expect(service.downloadList, isEmpty);
+      expect(service.waitDownloadQueue.single, same(entry));
+      expect(
+        (await service.readEntryMetadata(dir.path))?['is_completed'],
+        isFalse,
+      );
+    } finally {
+      Accounts.accountMode[AccountType.video.index] = saved;
+    }
+  }, skip: !Platform.isWindows);
 }

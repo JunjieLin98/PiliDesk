@@ -68,7 +68,7 @@ final class _Transfer {
   final _EntryOwner owner;
   final AccountRoleScope scope;
   BiliDownloadEntryInfo get entry => owner.entry;
-  bool get valid => owner.valid;
+  bool get valid => !committed && owner.valid;
   final cancel = CancelToken();
   DownloadManager? video;
   DownloadManager? audio;
@@ -1402,6 +1402,9 @@ class DownloadService extends GetxService {
               // Authorization was current at the synchronous durable rename.
               // A later role change cannot revoke a committed local file.
               run.committed = true;
+              // The transfer is retired, but the local entry is still owned.
+              // Future explicit requests acquire their own role scopes.
+              run.owner.transferScope = null;
               await Future.wait([
                 run.video!.releaseReceipt(),
                 if (run.audio != null) run.audio!.releaseReceipt(),
