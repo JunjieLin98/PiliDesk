@@ -185,6 +185,15 @@ class AccountManager extends Interceptor {
     return handler.next(err);
   }
 
+  // A request-URL may include an access key, a signed query, userinfo or
+  // path token. Diagnostics need the server, not the credentials.
+  static String diagnosticEndpoint(Uri uri) {
+    if ((uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) {
+      return '[request endpoint]';
+    }
+    return uri.origin;
+  }
+
   static void toast(DioException err) {
     const skipShow = [
       'heartbeat',
@@ -198,12 +207,13 @@ class AccountManager extends Interceptor {
       'site/getCoin',
     ];
     String url = err.requestOptions.uri.toString();
-    if (kDebugMode) debugPrint('🌹🌹ApiInterceptor: $url\n$err');
+    final label = diagnosticEndpoint(err.requestOptions.uri);
+    if (kDebugMode) debugPrint('ApiInterceptor: ${err.type.name} $label');
     if (skipShow.any(url.contains) ||
         (url.contains('skipSegments') && err.requestOptions.method == 'GET')) {
       // skip
     } else {
-      dioError(err).then((res) => SmartDialog.showToast(res + url));
+      dioError(err).then((res) => SmartDialog.showToast('$res\n$label'));
     }
   }
 
@@ -287,7 +297,7 @@ class AccountManager extends Interceptor {
         } catch (_) {
           desc = '';
         }
-        return '$desc网络异常 ${error.error}';
+        return '$desc网络异常 (${error.error.runtimeType})';
     }
   }
 }
