@@ -268,9 +268,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     );
   }
 
-  bool updatePipBounds(Window window) {
+  bool updatePipBounds(nativeapi.Rectangle bounds) {
     if (isDesktopPip) {
-      _lastPipBounds = window.bounds;
+      _lastPipBounds = bounds;
       return true;
     }
     return false;

@@ -1,4 +1,4 @@
-import 'dart:async' show Timer;
+import 'dart:async' show Timer, unawaited;
 import 'dart:io' show Platform;
 
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
@@ -7,10 +7,46 @@ import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:nativeapi/nativeapi.dart';
+
+// A native minimize can report a sentinel position before its event arrives.
+// Ordinary negative monitor coordinates must remain restorable.
+bool canPersistWindowBounds(
+  Rectangle bounds, {
+  required bool isMinimized,
+  required bool isMaximized,
+  required bool isFullScreen,
+}) =>
+    !isMinimized &&
+    !isMaximized &&
+    !isFullScreen &&
+    bounds.x.isFinite &&
+    bounds.y.isFinite &&
+    bounds.width.isFinite &&
+    bounds.height.isFinite &&
+    bounds.width > 0 &&
+    bounds.height > 0 &&
+    bounds.x > -32000 &&
+    bounds.y > -32000;
+
+class _WindowPauseSnapshot {
+  const _WindowPauseSnapshot(this.player, this.source, this.paused);
+  final PlPlayerController player;
+  final Object source;
+  final Future<void> paused;
+  bool get current =>
+      identical(PlPlayerController.instance, player) &&
+      identical(player.keyboardSourceOwner, source) &&
+      player.sourceReady;
+}
 
 class WindowController {
   WindowController._();
+  @visibleForTesting
+  WindowController.forTesting(Window window) {
+    _attachWindow(window);
+  }
   static WindowController get instance => _instance;
   static final WindowController _instance = WindowController._();
 
@@ -33,15 +69,23 @@ class WindowController {
   late bool minimizeOnExit = Pref.minimizeOnExit;
   late bool pauseOnMinimize = Pref.pauseOnMinimize;
   late bool isPlaying = false;
+  bool _isHidden = false;
+  bool _isMinimized = false;
+  _WindowPauseSnapshot? _autoPaused;
 
   void init() {
     assert(_window == null);
 
     final window = WindowManager.instance.getCurrent();
     if (window == null) return;
+    _attachWindow(window);
+  }
+
+  void _attachWindow(Window window) {
     _window = window;
     _windowId = window.addListener(_windowListener);
     _isMaximized = window.isMaximized;
+    _isMinimized = window.isMinimized;
   }
 
   void _windowListener(WindowEvent event) {
@@ -53,14 +97,18 @@ class WindowController {
       case WindowBlurredEvent():
         break;
       case WindowMinimizedEvent():
+        _isMinimized = true;
+        _pauseIfNeeded();
         break;
       case WindowMaximizedEvent():
         windowMaximizedPref = _isMaximized = true;
         break;
       case WindowRestoredEvent():
-        if (_isMaximized) {
+        if (_isMaximized && !(_window?.isMaximized ?? false)) {
           windowMaximizedPref = _isMaximized = false;
         }
+        _isMinimized = false;
+        _playIfNeeded();
         break;
       case WindowMovedEvent():
         _moveTimer?.cancel();
@@ -98,23 +146,34 @@ class WindowController {
     }
   }
 
+  Rectangle? _persistableBounds(Window window) {
+    final bounds = window.bounds;
+    if (!canPersistWindowBounds(
+      bounds,
+      isMinimized: _isMinimized || window.isMinimized,
+      isMaximized: _isMaximized || window.isMaximized,
+      isFullScreen: window.isFullScreen,
+    )) {
+      return null;
+    }
+    return bounds;
+  }
+
   void onWindowMoved() {
     final window = _window;
     if (window == null) return;
-    if (PlPlayerController.instance?.updatePipBounds(window) ?? false) {
-      return;
-    }
-    final position = window.position;
-    _setting.put(SettingBoxKey.windowPosition, [position.x, position.y]);
+    final bounds = _persistableBounds(window);
+    if (bounds == null) return;
+    if (PlPlayerController.instance?.updatePipBounds(bounds) ?? false) return;
+    _setting.put(SettingBoxKey.windowPosition, [bounds.x, bounds.y]);
   }
 
   void onWindowResized() {
     final window = _window;
     if (window == null) return;
-    if (PlPlayerController.instance?.updatePipBounds(window) ?? false) {
-      return;
-    }
-    final bounds = window.bounds;
+    final bounds = _persistableBounds(window);
+    if (bounds == null) return;
+    if (PlPlayerController.instance?.updatePipBounds(bounds) ?? false) return;
     _setting.putAll({
       SettingBoxKey.windowSize: [bounds.width, bounds.height],
       SettingBoxKey.windowPosition: [bounds.x, bounds.y],
@@ -122,21 +181,59 @@ class WindowController {
   }
 
   void _playIfNeeded() {
-    if (pauseOnMinimize && isPlaying) {
-      PlPlayerController.instance?.play();
+    if (_isHidden || _isMinimized) return;
+    final snapshot = _autoPaused;
+    if (snapshot != null) unawaited(_resumeAfterPause(snapshot));
+  }
+
+  Future<void> _resumeAfterPause(_WindowPauseSnapshot snapshot) async {
+    try {
+      // The player's own playback queue serializes pause/play; wait for the
+      // exact pause to settle even if the window is restored immediately.
+      await snapshot.paused;
+      if (!identical(_autoPaused, snapshot) || _isHidden || _isMinimized) {
+        return;
+      }
+      _autoPaused = null;
+      isPlaying = false;
+      if (pauseOnMinimize &&
+          snapshot.current &&
+          !snapshot.player.playerStatus.isPlaying) {
+        await snapshot.player.play();
+      }
+    } catch (_) {
+      if (identical(_autoPaused, snapshot)) {
+        _autoPaused = null;
+        isPlaying = false;
+      }
     }
   }
 
   void _pauseIfNeeded() {
-    if (pauseOnMinimize) {
-      if (PlPlayerController.instance case final player?) {
-        if (isPlaying = player.playerStatus.isPlaying) {
-          player.pause();
-        }
-      } else {
-        isPlaying = false;
-      }
+    if (!pauseOnMinimize || _autoPaused != null) return;
+    final player = PlPlayerController.instance;
+    final source = player?.keyboardSourceOwner;
+    if (player == null ||
+        source == null ||
+        !player.sourceReady ||
+        !player.playerStatus.isPlaying) {
+      return;
     }
+    final snapshot = _WindowPauseSnapshot(player, source, player.pause());
+    _autoPaused = snapshot;
+    isPlaying = true;
+    // Handle pause failure even if the window remains hidden indefinitely.
+    unawaited(
+      snapshot.paused.then<void>(
+        (_) {},
+        onError: (Object _, StackTrace _) {
+          if (identical(_autoPaused, snapshot)) {
+            _autoPaused = null;
+            isPlaying = false;
+          }
+        },
+      ),
+    );
   }
 
   Future<void> onClose() async {
@@ -154,6 +251,7 @@ class WindowController {
   }
 
   void _hide() {
+    _isHidden = true;
     _pauseIfNeeded();
     // https://github.com/leanflutter/window_manager/issues/571
     _setOpacityOnWindows(0.0);
@@ -164,6 +262,8 @@ class WindowController {
     _window
       ?..show()
       ..focus();
+    _isHidden = false;
+    _isMinimized = _window?.isMinimized ?? _isMinimized;
     _playIfNeeded();
   }
 
@@ -174,6 +274,8 @@ class WindowController {
   }
 
   void dispose() {
+    _autoPaused = null;
+    isPlaying = false;
     _moveTimer?.cancel();
     _resizeTimer?.cancel();
     _window?.removeListener(_windowId!);
