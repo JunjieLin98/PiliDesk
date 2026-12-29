@@ -3,6 +3,7 @@ import 'package:PiliPlus/common/widgets/reorder_mixin.dart';
 import 'package:PiliPlus/common/widgets/scaffold/simple_scaffold.dart';
 import 'package:PiliPlus/models/common/enum_with_label.dart';
 import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -26,8 +27,19 @@ class _BarSetPageState extends State<BarSetPage> with ReorderMixin {
     final Map<String, dynamic> args = Get.arguments;
     key = args['key'];
     title = args['title'];
-    final List? cache = GStorage.setting.get(key);
-    list = (args['defaultBars'] as List<EnumWithLabel>)
+    final raw = GStorage.setting.get(key);
+    final bars = args['defaultBars'] as List<EnumWithLabel>;
+    var cache = raw is List
+        ? raw
+              .whereType<int>()
+              .where(
+                (index) => bars.any((bar) => bar.index == index),
+              )
+              .toSet()
+              .toList()
+        : null;
+    if (_requiresTabs && (cache?.isEmpty ?? false)) cache = null;
+    list = bars
         .map((e) => Pair(first: e, second: cache?.contains(e.index) ?? true))
         .toList();
     if (cache != null && cache.isNotEmpty) {
@@ -47,11 +59,19 @@ class _BarSetPageState extends State<BarSetPage> with ReorderMixin {
     padding = .only(top: 10, right: viewPad.right + 34, bottom: viewPad.bottom);
   }
 
+  bool get _requiresTabs =>
+      key == SettingBoxKey.tabBarSort || key == SettingBoxKey.navBarSort;
+
   void saveEdit() {
-    GStorage.setting.put(
-      key,
-      list.where((e) => e.second).map((e) => e.first.index).toList(),
-    );
+    final selected = list
+        .where((e) => e.second)
+        .map((e) => e.first.index)
+        .toList();
+    if (_requiresTabs && selected.isEmpty) {
+      SmartDialog.showToast('至少保留一个标签页');
+      return;
+    }
+    GStorage.setting.put(key, selected);
     SmartDialog.showToast('保存成功，下次启动时生效');
   }
 

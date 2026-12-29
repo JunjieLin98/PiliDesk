@@ -6,6 +6,7 @@ import 'package:PiliPlus/grpc/url.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/settings_validation.dart';
 import 'package:fixnum/fixnum.dart';
 
 abstract final class ReplyGrpc {
@@ -17,6 +18,13 @@ abstract final class ReplyGrpc {
     caseSensitive: false,
   );
   static bool enableFilter = replyRegExp.pattern.isNotEmpty;
+
+  static RegExp literalFilter(String selected) =>
+      SettingsValidation.appendLiteral(
+        replyRegExp,
+        selected,
+        enabled: enableFilter,
+      );
 
   // static Future replyInfo({required int rpid}) {
   //   return _request(

@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:PiliPlus/common/widgets/color_palette.dart';
 import 'package:PiliPlus/common/widgets/custom_toast.dart';
@@ -42,6 +41,7 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/settings_validation.dart';
 import 'package:PiliPlus/utils/theme_utils.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
@@ -566,32 +566,25 @@ void _showSpringDialog(BuildContext context, _) {
   bool physicalMode = true;
 
   void physical2Duration() {
-    final mass = double.parse(springDescription[0]);
-    final stiffness = double.parse(springDescription[1]);
-    final damping = double.parse(springDescription[2]);
-
-    final duration = math.sqrt(4 * math.pi * math.pi * mass / stiffness);
-    final dampingRatio = damping / (2.0 * math.sqrt(mass * stiffness));
-    final bounce = dampingRatio < 1.0
-        ? 1.0 - dampingRatio
-        : 1.0 / dampingRatio - 1;
-
-    springDescription[0] = duration.toString();
-    springDescription[1] = bounce.toString();
+    final timing = SettingsValidation.springTiming(
+      springDescription.map(double.tryParse).toList(),
+    );
+    if (timing == null) throw const FormatException('弹簧物理参数必须为有效正数');
+    springDescription[0] = timing.duration.toString();
+    springDescription[1] = timing.bounce.toString();
   }
 
-  /// from [SpringDescription.withDurationAndBounce] but with higher precision
   void duration2Physical() {
-    final duration = double.parse(springDescription[0]);
-    final bounce = double.parse(springDescription[1]).clamp(-1.0, 1.0);
-
-    final stiffness = 4 * math.pi * math.pi / math.pow(duration, 2);
-    final dampingRatio = bounce > 0 ? 1.0 - bounce : 1.0 / (bounce + 1);
-    final damping = 2 * math.sqrt(stiffness) * dampingRatio;
-
-    springDescription[0] = '1';
-    springDescription[1] = stiffness.toString();
-    springDescription[2] = damping.toString();
+    final physical = SettingsValidation.springFromTiming(
+      double.tryParse(springDescription[0]),
+      double.tryParse(springDescription[1]),
+    );
+    if (physical == null) {
+      throw const FormatException('时长必须为正，回弹系数必须在 -1 与 1 之间');
+    }
+    for (var i = 0; i < physical.length; i++) {
+      springDescription[i] = physical[i].toString();
+    }
   }
 
   showDialog(
@@ -672,7 +665,10 @@ void _showSpringDialog(BuildContext context, _) {
               if (!physicalMode) {
                 duration2Physical();
               }
-              final res = springDescription.map(double.parse).toList();
+              final res = SettingsValidation.springPhysical(
+                springDescription.map(double.tryParse).toList(),
+              );
+              if (res == null) throw const FormatException('弹簧参数无效');
               Get.back();
               GStorage.setting.put(SettingBoxKey.springDescription, res);
               kSpringDescription = SpringDescription(

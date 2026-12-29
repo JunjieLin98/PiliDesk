@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:PiliPlus/utils/settings_validation.dart';
+
 import 'package:PiliPlus/common/widgets/gesture/horizontal_drag_gesture_recognizer.dart'
     show deviceTouchSlop;
 import 'package:PiliPlus/common/widgets/pair.dart';
@@ -99,51 +101,42 @@ abstract final class Pref {
     _ => ThemeMode.system,
   };
 
-  static List<double> get springDescription => List<double>.from(
-    _setting.get(SettingBoxKey.springDescription) ??
-        // duration: 0.3, bounce: 0.0
-        const [1.0, 438.64908449286037, 41.88790204786391],
-  );
-  //   [0.5, 100.0, 2.2 * math.sqrt(50)], // [mass, stiffness, damping]
+  static List<double> get springDescription =>
+      SettingsValidation.springPhysical(
+        _setting.get(SettingBoxKey.springDescription),
+      ) ??
+      SettingsValidation.defaultSpring.toList();
 
-  static List<double> get speedList => List<double>.from(
-    _video.get(
-      VideoBoxKey.speedsList,
-      defaultValue: const [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0],
-    ),
-  );
+  static List<double> get speedList =>
+      SettingsValidation.speeds(_video.get(VideoBoxKey.speedsList));
 
   static List<Pair<SegmentType, SkipType>> get blockSettings {
-    final list = _setting.get(SettingBoxKey.blockSettings) as List?;
-    if (list == null || list.length > SegmentType.values.length) {
-      return SegmentType.values
-          .map((i) => Pair(first: i, second: SkipType.skipOnce))
-          .toList();
-    }
-    return SegmentType.values
-        .map(
-          (item) => Pair<SegmentType, SkipType>(
-            first: item,
-            second: item.index < list.length
-                ? .values[list[item.index]]
-                : .skipOnce,
-          ),
-        )
-        .toList();
+    final raw = _setting.get(SettingBoxKey.blockSettings);
+    final list = raw is List ? raw : const [];
+    return SegmentType.values.map((item) {
+      final index = item.index < list.length ? list[item.index] : null;
+      return Pair<SegmentType, SkipType>(
+        first: item,
+        second: index is int && index >= 0 && index < SkipType.values.length
+            ? SkipType.values[index]
+            : SkipType.skipOnce,
+      );
+    }).toList();
   }
 
   static List<Color> get blockColor {
-    final list = _setting.get(SettingBoxKey.blockColor) as List?;
-    if (list == null || list.length != SegmentType.values.length) {
-      return SegmentType.values.map((i) => i.color).toList();
+    final raw = _setting.get(SettingBoxKey.blockColor);
+    if (raw is! List || raw.length != SegmentType.values.length) {
+      return SegmentType.values.map((item) => item.color).toList();
     }
-    return SegmentType.values.map(
-      (item) {
-        final String e = list[item.index];
-        final color = e.isNotEmpty ? int.tryParse('FF$e', radix: 16) : null;
-        return color != null ? Color(color) : item.color;
-      },
-    ).toList();
+    final hex = RegExp(r'^[0-9a-fA-F]{6}$');
+    return SegmentType.values.map((item) {
+      final value = raw[item.index];
+      final color = value is String && hex.hasMatch(value)
+          ? int.tryParse('FF$value', radix: 16)
+          : null;
+      return color == null ? item.color : Color(color);
+    }).toList();
   }
 
   static bool get feedBackEnable =>
@@ -173,10 +166,12 @@ abstract final class Pref {
   static NavigationBarType get defaultHomePage =>
       NavigationBarType.values[defaultHomePageIndex];
 
-  static int get defaultHomePageIndex => _setting.get(
-    SettingBoxKey.defaultHomePage,
-    defaultValue: NavigationBarType.home.index,
-  );
+  static int get defaultHomePageIndex {
+    final value = _setting.get(SettingBoxKey.defaultHomePage);
+    return value is int && value >= 0 && value < NavigationBarType.values.length
+        ? value
+        : NavigationBarType.home.index;
+  }
 
   static int get previewQ =>
       _setting.get(SettingBoxKey.previewQuality, defaultValue: 100);
@@ -281,14 +276,17 @@ abstract final class Pref {
     return CDNService.backupUrl;
   }
 
-  static String get banWordForRecommend =>
-      _setting.get(SettingBoxKey.banWordForRecommend, defaultValue: '');
+  static String get banWordForRecommend => SettingsValidation.regexPattern(
+    _setting.get(SettingBoxKey.banWordForRecommend),
+  );
 
-  static String get banWordForReply =>
-      _setting.get(SettingBoxKey.banWordForReply, defaultValue: '');
+  static String get banWordForReply => SettingsValidation.regexPattern(
+    _setting.get(SettingBoxKey.banWordForReply),
+  );
 
-  static String get banWordForZone =>
-      _setting.get(SettingBoxKey.banWordForZone, defaultValue: '');
+  static String get banWordForZone => SettingsValidation.regexPattern(
+    _setting.get(SettingBoxKey.banWordForZone),
+  );
 
   static bool get appRcmd =>
       _setting.get(SettingBoxKey.appRcmd, defaultValue: true);
@@ -650,8 +648,9 @@ abstract final class Pref {
     return horizontalScreen;
   }
 
-  static String get banWordForDyn =>
-      _setting.get(SettingBoxKey.banWordForDyn, defaultValue: '');
+  static String get banWordForDyn => SettingsValidation.regexPattern(
+    _setting.get(SettingBoxKey.banWordForDyn),
+  );
 
   static bool get enableLog =>
       _setting.get(SettingBoxKey.enableLog, defaultValue: !Platform.isWindows);
@@ -762,8 +761,10 @@ abstract final class Pref {
   static bool get p1080 =>
       _setting.get(SettingBoxKey.p1080, defaultValue: true);
 
-  static int get customColor =>
-      _setting.get(SettingBoxKey.customColor, defaultValue: 0);
+  static int get customColor {
+    final value = _setting.get(SettingBoxKey.customColor);
+    return value is int && value >= 0 && value <= 0xFFFFFFFF ? value : 0;
+  }
 
   static bool get dynamicColor =>
       !Platform.isIOS &&
@@ -914,10 +915,11 @@ abstract final class Pref {
       _setting.get(SettingBoxKey.enableAutoLongPressSpeed, defaultValue: false);
 
   static double get playSpeedDefault =>
-      _video.get(VideoBoxKey.playSpeedDefault, defaultValue: 1.0);
+      SettingsValidation.speed(_video.get(VideoBoxKey.playSpeedDefault)) ?? 1.0;
 
   static double get longPressSpeedDefault =>
-      _video.get(VideoBoxKey.longPressSpeedDefault, defaultValue: 3.0);
+      SettingsValidation.speed(_video.get(VideoBoxKey.longPressSpeedDefault)) ??
+      3.0;
 
   static bool get defaultShowComment =>
       _setting.get(SettingBoxKey.defaultShowComment, defaultValue: false);

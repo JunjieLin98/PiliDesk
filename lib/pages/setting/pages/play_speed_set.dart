@@ -8,6 +8,7 @@ import 'package:PiliPlus/utils/filtering_text.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
+import 'package:PiliPlus/utils/settings_validation.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:hive_ce/hive.dart';
@@ -89,7 +90,13 @@ class _PlaySpeedPageState extends State<PlaySpeedPage> {
           TextButton(
             onPressed: () {
               try {
-                final val = double.parse(initialValue);
+                final val = SettingsValidation.speed(
+                  double.tryParse(initialValue),
+                );
+                if (val == null) {
+                  SmartDialog.showToast('倍速应在 0.1 到 16 之间');
+                  return;
+                }
                 if (speedList.contains(val)) {
                   SmartDialog.showToast('该倍速已存在');
                 } else {

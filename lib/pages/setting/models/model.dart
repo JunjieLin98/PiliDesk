@@ -212,7 +212,8 @@ SettingsModel getBanWordModel({
   required ValueChanged<RegExp> onChanged,
   String? banScope,
 }) {
-  String banWord = GStorage.setting.get(key, defaultValue: '');
+  final raw = GStorage.setting.get(key);
+  String banWord = raw is String ? raw : '';
   return NormalModel(
     leading: const Icon(Icons.filter_alt_outlined),
     title: title,
@@ -255,13 +256,22 @@ SettingsModel getBanWordModel({
             ),
             TextButton(
               child: const Text('保存'),
-              onPressed: () {
-                Get.back();
-                banWord = editValue;
-                setState();
-                onChanged(RegExp(banWord, caseSensitive: false));
-                SmartDialog.showToast('已保存');
-                GStorage.setting.put(key, banWord);
+              onPressed: () async {
+                try {
+                  final compiled = RegExp(editValue, caseSensitive: false);
+                  await GStorage.setting.put(key, editValue);
+                  banWord = editValue;
+                  onChanged(compiled);
+                  if (context.mounted) {
+                    Navigator.of(context).pop();
+                    setState();
+                  }
+                  SmartDialog.showToast('已保存');
+                } on FormatException {
+                  SmartDialog.showToast('过滤规则格式错误，请检查');
+                } catch (_) {
+                  SmartDialog.showToast('无法保存过滤规则');
+                }
               },
             ),
           ],
