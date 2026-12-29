@@ -24,31 +24,46 @@ class SimpleVideo extends StatefulWidget {
 
 class SimpleVideoState extends State<SimpleVideo> {
   late double _devicePixelRatio;
-  late bool _visible =
-      widget.controller.player.state.width > 0 &&
-      widget.controller.player.state.height > 0;
+  late bool _visible;
+  late Listenable _listenable;
+  StreamSubscription<(int, int)>? _subscription;
+  int _generation = 0;
 
-  late final StreamSubscription<(int, int)> _subscription;
-
-  @override
-  void initState() {
-    super.initState();
-    // --------------------------------------------------
-    // Do not show the video frame until width & height are available.
-    // Since [ValueNotifier<Rect?>] inside [VideoController] only gets updated by the render loop (i.e. it will not fire when video's width & height are not available etc.), it's important to handle this separately here.
-    _subscription = widget.controller.player.stream.size.listen((value) {
+  void _bindController() {
+    final generation = ++_generation;
+    unawaited(_subscription?.cancel());
+    final controller = widget.controller;
+    _visible =
+        controller.player.state.width > 0 && controller.player.state.height > 0;
+    _listenable = Listenable.merge([controller.id, controller.rect]);
+    _subscription = controller.player.stream.size.listen((value) {
+      if (!mounted || generation != _generation) return;
       final visible = value.$1 > 0 && value.$2 > 0;
       if (_visible != visible) {
-        _visible = visible;
-        // ignore: invalid_use_of_visible_for_testing_member, invalid_use_of_protected_member
-        widget.controller.rect.notifyListeners();
+        setState(() => _visible = visible);
       }
     });
   }
 
   @override
+  void initState() {
+    super.initState();
+    _bindController();
+  }
+
+  @override
+  void didUpdateWidget(covariant SimpleVideo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.controller, widget.controller)) {
+      _bindController();
+    }
+  }
+
+  @override
   void dispose() {
-    _subscription.cancel();
+    _generation++;
+    unawaited(_subscription?.cancel());
+    _subscription = null;
     super.dispose();
   }
 
@@ -60,22 +75,41 @@ class SimpleVideoState extends State<SimpleVideo> {
 
   @override
   Widget build(BuildContext context) {
-    final ctr = widget.controller;
+    final controller = widget.controller;
     return ListenableBuilder(
-      listenable: Listenable.merge([ctr.id, ctr.rect]),
+      listenable: _listenable,
       builder: (context, _) {
-        final id = ctr.id.value;
-        final rect = ctr.rect.value;
-        if (id != null && rect != null && _visible) {
-          return SizedBox(
-            width: widget.aspectRatio == null
-                ? rect.width / _devicePixelRatio
-                : rect.height / _devicePixelRatio * widget.aspectRatio!,
-            height: rect.height / _devicePixelRatio,
-            child: Texture(textureId: id, filterQuality: widget.filterQuality),
-          );
+        final id = controller.id.value;
+        final rect = controller.rect.value;
+        if (id == null ||
+            rect == null ||
+            !_visible ||
+            _devicePixelRatio <= 0 ||
+            !_devicePixelRatio.isFinite ||
+            !rect.width.isFinite ||
+            !rect.height.isFinite ||
+            rect.width <= 0 ||
+            rect.height <= 0) {
+          return const SizedBox();
         }
-        return const SizedBox();
+        final aspectRatio = widget.aspectRatio;
+        final height = rect.height / _devicePixelRatio;
+        final width =
+            aspectRatio != null && aspectRatio.isFinite && aspectRatio > 0
+            ? height * aspectRatio
+            : rect.width / _devicePixelRatio;
+        if (!width.isFinite || !height.isFinite || width <= 0 || height <= 0) {
+          return const SizedBox();
+        }
+        return SizedBox(
+          width: width,
+          height: height,
+          child: Texture(
+            key: ValueKey((controller, id)),
+            textureId: id,
+            filterQuality: widget.filterQuality,
+          ),
+        );
       },
     );
   }
