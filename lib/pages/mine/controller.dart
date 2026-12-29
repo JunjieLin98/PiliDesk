@@ -3,7 +3,6 @@ import 'package:PiliPlus/common/widgets/view_safe_area.dart';
 import 'package:PiliPlus/http/fav.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/user.dart';
-import 'package:PiliPlus/models/common/account_type.dart';
 import 'package:PiliPlus/models/common/later_view_type.dart';
 import 'package:PiliPlus/models/common/mine_tab_type.dart';
 import 'package:PiliPlus/models/common/theme/theme_type.dart';
@@ -20,7 +19,6 @@ import 'package:PiliPlus/models_new/sub/sub/list.dart';
 import 'package:PiliPlus/pages/common/common_list_controller.dart';
 import 'package:PiliPlus/services/account_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
-import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/extension/scroll_controller_ext.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
@@ -169,9 +167,8 @@ class MineController extends GetxController with AccountMixin {
       return;
     }
     final newVal = !anonymity.value;
-    if (newVal) Accounts.clearRecentPlayback();
-    anonymity.value = newVal;
     if (newVal) {
+      final token = Accounts.enterTemporaryAnonymity();
       SmartDialog.dismiss();
       SmartDialog.show<bool>(
         clickMaskDismiss: false,
@@ -237,16 +234,10 @@ class MineController extends GetxController with AccountMixin {
           );
         },
       ).then((res) {
-        if (res == false) {
-          return;
-        }
-        res == true
-            ? Accounts.set(AccountType.heartbeat, AnonymousAccount())
-            : Accounts.accountMode[AccountType.heartbeat.index] =
-                  AnonymousAccount();
+        if (res == true) return Accounts.commitPermanentAnonymity(token);
       });
     } else {
-      Accounts.set(AccountType.heartbeat, Accounts.main);
+      Accounts.exitAnonymity();
       SmartDialog.dismiss(result: false);
       SmartDialog.show(
         clickMaskDismiss: false,

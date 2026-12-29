@@ -14,6 +14,7 @@ abstract final class Accounts {
   // This scalar is lazy and independent of the guest account/network setup.
   // ListBase intercepts every actual role replacement, including direct callers.
   static int _requestRevision = 0;
+  static int _anonymityToken = 0;
   static int get requestRevision => _requestRevision;
   static final List<Account> accountMode = _AccountModes(
     List.filled(AccountType.values.length, AnonymousAccount()),
@@ -151,6 +152,32 @@ abstract final class Accounts {
     }
   }
 
+  /// Privacy mode is effective before any delayed dialog or network work.
+  /// Do not persist the temporary role until the user explicitly requests it.
+  static int enterTemporaryAnonymity() {
+    final guest = AnonymousAccount();
+    accountMode[AccountType.heartbeat.index] = guest;
+    final token = ++_anonymityToken;
+    clearRecentPlayback();
+    MineController.anonymity.value = true;
+    if (!guest.activated) Request.buvidActive(guest);
+    return token;
+  }
+
+  static Future<void> commitPermanentAnonymity(int token) {
+    if (token != _anonymityToken ||
+        heartbeat.isLogin ||
+        !MineController.anonymity.value) {
+      return Future.value();
+    }
+    return setModes({AccountType.heartbeat: heartbeat});
+  }
+
+  static Future<void> exitAnonymity() {
+    _anonymityToken++;
+    return setModes({AccountType.heartbeat: main});
+  }
+
   static Future<void> set(AccountType key, Account account) =>
       setModes({key: account});
 
@@ -169,7 +196,26 @@ abstract final class Accounts {
         target = stored;
       }
       final previous = accountMode[role.index];
-      if (identical(previous, target)) continue;
+      var repairedHeartbeat = false;
+      if (role == AccountType.heartbeat) {
+        // A temporary anonymous override intentionally leaves the persisted
+        // login role unchanged. A permanent switch must reconcile all stored
+        // owners, not only the currently active (possibly anonymous) owner.
+        for (final stored in account.values) {
+          if (!identical(stored, target) && stored.type.remove(role)) {
+            affected.add(stored);
+            repairedHeartbeat = true;
+          }
+        }
+      }
+      if (identical(previous, target)) {
+        if (role == AccountType.heartbeat &&
+            (target.type.add(role) || repairedHeartbeat)) {
+          changed[role] = target;
+          affected.add(target);
+        }
+        continue;
+      }
       previous.type.remove(role);
       accountMode[role.index] = target..type.add(role);
       changed[role] = target;
@@ -266,5 +312,6 @@ class _AccountModes extends ListBase<Account> {
     if (identical(_items[index], value)) return;
     _items[index] = value;
     Accounts._requestRevision++;
+    if (index == AccountType.heartbeat.index) Accounts._anonymityToken++;
   }
 }

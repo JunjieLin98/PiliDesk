@@ -15,6 +15,8 @@
  * along with PiliPlus.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+import 'package:PiliPlus/common/widgets/image_viewer/gallery_playback_session.dart';
+
 import 'dart:async';
 import 'dart:io' show File, Platform;
 
@@ -87,9 +89,8 @@ class _GalleryViewerState extends State<GalleryViewer>
   late final RxInt _currIndex;
   EdgeInsets? _padding;
 
-  late bool _hasInit = false;
-  Player? _player;
-  VideoController? _videoController;
+  late final GalleryPlaybackSession<Player, VideoController> _media;
+  VideoController? get _videoController => _media.visibleController;
 
   late final PageController _pageController;
 
@@ -116,28 +117,22 @@ class _GalleryViewerState extends State<GalleryViewer>
         : url.http2https;
   }
 
-  Future<void> _initPlayer() async {
-    assert(_player == null);
-    final player = await createPlaybackPlayer();
-    _videoController = await VideoController.create(player);
-    if (!mounted) {
-      player.dispose();
-      _videoController = null;
-      return;
-    }
-    _player = player;
-    final currItem = widget.sources[_currIndex.value];
-    if (currItem.sourceType == .livePhoto) {
-      player.open(Media(currItem.liveUrl!));
-      _currIndex.refresh();
-    }
-  }
-
   @override
   void initState() {
     super.initState();
     _quality = Pref.previewQ;
     _currIndex = widget.initIndex.obs;
+    _media = GalleryPlaybackSession<Player, VideoController>(
+      createPlayer: createPlaybackPlayer,
+      createController: VideoController.create,
+      openPaused: (player, url) => player.open(Media(url), play: false),
+      play: (player) => player.play(),
+      pause: (player) => player.pause(),
+      disposePlayer: (player) => player.dispose(),
+      onChanged: () {
+        if (mounted) _currIndex.refresh();
+      },
+    );
     final item = widget.sources[widget.initIndex];
     _playIfNeeded(item);
 
@@ -286,9 +281,7 @@ class _GalleryViewerState extends State<GalleryViewer>
 
   @override
   void dispose() {
-    _player?.dispose();
-    _player = null;
-    _videoController = null;
+    unawaited(_media.dispose());
     _pageController.dispose();
     _animateController.dispose();
     _tapGestureRecognizer.dispose();
@@ -384,20 +377,14 @@ class _GalleryViewerState extends State<GalleryViewer>
   );
 
   void _playIfNeeded(SourceModel item) {
-    if (item.sourceType == .livePhoto) {
-      if (_player != null) {
-        _player!.open(Media(item.liveUrl!));
-      } else if (!_hasInit) {
-        _hasInit = true;
-        _initPlayer();
-      }
-    }
+    unawaited(
+      _media.select(item.sourceType == .livePhoto ? item.liveUrl : null),
+    );
   }
 
   void _onPageChanged(int index) {
-    _player?.pause();
-    _playIfNeeded(widget.sources[index]);
     _currIndex.value = index;
+    _playIfNeeded(widget.sources[index]);
     widget.onPageChanged?.call(index);
   }
 
