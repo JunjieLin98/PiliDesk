@@ -1722,9 +1722,14 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
         visualDensity: VisualDensity.compact,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
-      onPressed: () {
-        ugcIntroController.onChangeEpisode(item, isStein: true);
-        videoDetailController.getSteinEdgeInfo(item.id);
+      onPressed: () async {
+        final changed = await ugcIntroController.onChangeEpisode(
+          item,
+          isStein: true,
+        );
+        if (changed && mounted) {
+          await videoDetailController.getSteinEdgeInfo(item.id);
+        }
       },
       child: Text(item.option!),
     );

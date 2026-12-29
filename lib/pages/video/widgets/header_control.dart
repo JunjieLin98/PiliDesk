@@ -17,7 +17,6 @@ import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models/common/video/cdn_type.dart';
 import 'package:PiliPlus/models/common/video/video_decode_type.dart';
 import 'package:PiliPlus/models/video/play/url.dart';
-import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/pages/common/common_intro_controller.dart';
 import 'package:PiliPlus/pages/danmaku/danmaku_model.dart';
 import 'package:PiliPlus/pages/setting/models/play_settings.dart'
@@ -465,9 +464,14 @@ class HeaderControlState extends State<HeaderControl>
                             return ActionRowLineItem(
                               iconData: Icons.headphones,
                               onTap: () {
-                                final player = plPlayerController.videoPlayerController;
-                                if (player == null || plPlayerController.processing) return;
-                                plPlayerController.onlyPlayAudio.value = !onlyPlayAudio;
+                                final player =
+                                    plPlayerController.videoPlayerController;
+                                if (player == null ||
+                                    plPlayerController.processing) {
+                                  return;
+                                }
+                                plPlayerController.onlyPlayAudio.value =
+                                    !onlyPlayAudio;
                                 if (onlyPlayAudio &&
                                     player.state.tracks.video.length <= 2) {
                                   videoDetailCtr.playerInit();
@@ -587,7 +591,9 @@ class HeaderControlState extends State<HeaderControl>
                 ListTile(
                   dense: true,
                   onTap: () async {
+                    final owner = videoDetailCtr.captureExternalSubtitleOwner();
                     Get.back();
+                    if (owner == null) return;
                     try {
                       final result = await FilePicker.pickFile(
                         type: .custom,
@@ -595,24 +601,17 @@ class HeaderControlState extends State<HeaderControl>
                       );
                       if (result != null) {
                         final file = result.xFile;
-                        final path = file.path;
-                        final name = file.name;
-                        final length = videoDetailCtr.subtitles.length;
-                        await videoDetailCtr.loadFileSubtitle(
-                          path: path,
-                          fileName: name,
+                        final added = await videoDetailCtr.addExternalSubtitle(
+                          ownerToken: owner,
+                          path: file.path,
+                          fileName: file.name,
                         );
-                        videoDetailCtr.subtitles.add(
-                          Subtitle(
-                            id: null,
-                            lan: '',
-                            lanDoc: name.split('.').firstOrNull ?? name,
-                          ),
-                        );
-                        await videoDetailCtr.setSubtitle(length + 1);
+                        if (!added && videoDetailCtr.ownsPlayback) {
+                          SmartDialog.showToast('字幕文件不可用或视频已切换');
+                        }
                       }
-                    } catch (e) {
-                      SmartDialog.showToast('加载失败: $e');
+                    } catch (_) {
+                      SmartDialog.showToast('字幕添加失败');
                     }
                   },
                   leading: const Icon(Icons.file_open_outlined, size: 20),

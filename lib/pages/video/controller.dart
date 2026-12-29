@@ -1,6 +1,5 @@
 import 'dart:async';
-import 'dart:convert' show utf8, jsonDecode;
-import 'dart:io' show Platform, File;
+import 'dart:io' show Platform;
 
 import 'package:PiliPlus/common/style.dart';
 import 'package:PiliPlus/common/widgets/modal_bottom_sheet_layout.dart';
@@ -64,7 +63,7 @@ import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/reply_scheme_helper.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:PiliPlus/utils/subtitle_utils.dart';
+import 'package:PiliPlus/utils/subtitle_file_reader.dart';
 import 'package:PiliPlus/utils/theme_utils.dart';
 import 'package:PiliPlus/utils/utils.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
@@ -72,7 +71,7 @@ import 'package:collection/collection.dart';
 import 'package:dio/dio.dart' show Options;
 import 'package:extended_nested_scroll_view/extended_nested_scroll_view.dart'
     show ExtendedNestedScrollViewState, NestedScrollPosition;
-import 'package:flutter/foundation.dart' show kDebugMode, compute;
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:get/get.dart';
@@ -81,6 +80,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart' hide Subtitle;
 
 typedef SubtitleData = ({bool isData, String id});
+typedef _EpisodeMetadataOwner = ({
+  PlaybackSession session,
+  PlaybackSource? source,
+  int aid,
+  int cid,
+  String bvid,
+});
 
 class VideoDetailController extends GetxController
     with GetTickerProviderStateMixin, BlockMixin {
@@ -1298,79 +1304,124 @@ class VideoDetailController extends GetxController
   final RxList<Subtitle> subtitles = RxList<Subtitle>();
   final Map<int, SubtitleData> vttSubtitles = {};
   late final vttSubtitlesIndex = (-1).obs;
+  int _subtitleSelectionGeneration = 0;
+  int _playInfoGeneration = 0;
+  int _dmTrendGeneration = 0;
+  int _steinGeneration = 0;
+
+  _EpisodeMetadataOwner? _captureMetadataOwner({
+    bool requireReadySource = true,
+  }) {
+    if (!ownsPlayback) return null;
+    final source = _session.source;
+    if (requireReadySource &&
+        (source == null || !source.active || !source.ready)) {
+      return null;
+    }
+    return (
+      session: _session,
+      source: source,
+      aid: aid,
+      cid: cid.value,
+      bvid: bvid,
+    );
+  }
+
+  bool _ownsMetadata(_EpisodeMetadataOwner owner) {
+    return ownsPlayback &&
+        identical(_session, owner.session) &&
+        aid == owner.aid &&
+        cid.value == owner.cid &&
+        bvid == owner.bvid &&
+        (owner.source == null ||
+            (identical(_session.source, owner.source) && owner.source!.active));
+  }
+
+  // The picker runs asynchronously outside this controller. Capture its
+  // episode before opening it, not after it returns with a file path.
+  Object? captureExternalSubtitleOwner() => _captureMetadataOwner();
+
   Future<SubtitleData?> loadFileSubtitle({
     required String path,
     required String fileName,
   }) async {
-    SubtitleData? data;
-    final length = subtitles.length;
-    if (SubtitleUtils.isJson(fileName)) {
-      final file = File(path);
-      final stream = file.openRead().transform(utf8.decoder);
-      final buffer = StringBuffer();
-      await for (final chunk in stream) {
-        if (isClosed) return null;
-        buffer.write(chunk);
-      }
-      if (isClosed) return null;
-      String sub = buffer.toString();
-      sub = await compute<List, String>(
-        SubtitleUtils.json2Vtt,
-        jsonDecode(sub)['body'],
-      );
-      if (isClosed) return null;
-      data = (isData: true, id: sub);
-      vttSubtitles[length] = data;
-    } else {
-      data = (isData: false, id: path);
-      vttSubtitles[length] = data;
-    }
-    return data;
+    final owner = _captureMetadataOwner();
+    if (owner == null) return null;
+    final result = await readSubtitleFile(path: path, fileName: fileName);
+    return _ownsMetadata(owner) ? result : null;
   }
 
-  // 设定字幕轨道
-  Future<void> setSubtitle(int index) async {
-    if (index <= 0) {
-      await plPlayerController.videoPlayerController?.setSubtitleTrack(.no());
-      vttSubtitlesIndex.value = index;
-      return;
+  Future<bool> addExternalSubtitle({
+    required Object? ownerToken,
+    required String path,
+    required String fileName,
+  }) async {
+    if (ownerToken is! _EpisodeMetadataOwner || !_ownsMetadata(ownerToken)) {
+      return false;
     }
-
-    var subtitle = vttSubtitles[index - 1];
-    if (subtitle == null) {
-      final rawSub = subtitles[index - 1];
-      if (rawSub is LocalSubtitle) {
-        subtitle = await loadFileSubtitle(
-          path: rawSub.path,
-          fileName: PathUtils.subtitleExt,
-        );
-      } else {
-        final result = await VideoHttp.getSubtitles(
-          subtitles[index - 1].subtitleUrl!,
-        );
-        if (!isClosed && result != null) {
-          subtitle = (isData: true, id: result);
-          vttSubtitles[index - 1] = subtitle;
-        } else {
-          return;
-        }
-      }
-    }
-    if (subtitle == null) return;
-    await _setSub(index, subtitle);
-  }
-
-  Future<void> _setSub(int index, SubtitleData subtitle) async {
-    final sub = subtitles[index - 1];
-
-    String subUri = subtitle.id;
-    if (subtitle.isData) {
-      subUri = 'memory://$subUri';
-    }
-    await plPlayerController.videoPlayerController?.setSubtitleTrack(
-      SubtitleTrack(subUri, sub.lanDoc, sub.lan, uri: true),
+    final data = await readSubtitleFile(path: path, fileName: fileName);
+    if (!_ownsMetadata(ownerToken) || data == null) return false;
+    final index = subtitles.length;
+    vttSubtitles[index] = data;
+    subtitles.add(
+      Subtitle(
+        id: null,
+        lan: '',
+        lanDoc: fileName.split('.').firstOrNull ?? fileName,
+      ),
     );
-    vttSubtitlesIndex.value = index;
+    await setSubtitle(index + 1);
+    return _ownsMetadata(ownerToken);
+  }
+
+  Future<void> setSubtitle(int index) async {
+    final owner = _captureMetadataOwner();
+    if (owner == null || index > subtitles.length) return;
+    final source = owner.source!;
+    final player = plPlayerController.videoPlayerController;
+    if (player == null) return;
+    final raw = index > 0 ? subtitles[index - 1] : null;
+    final generation = ++_subtitleSelectionGeneration;
+    bool current() =>
+        _ownsMetadata(owner) &&
+        generation == _subtitleSelectionGeneration &&
+        identical(plPlayerController.videoPlayerController, player) &&
+        (raw == null ||
+            (index <= subtitles.length &&
+                identical(subtitles[index - 1], raw)));
+
+    try {
+      SubtitleTrack track = SubtitleTrack.no();
+      if (raw != null) {
+        var data = vttSubtitles[index - 1];
+        if (data == null) {
+          if (raw is LocalSubtitle) {
+            data = await readSubtitleFile(
+              path: raw.path,
+              fileName: PathUtils.subtitleExt,
+            );
+          } else {
+            final url = raw.subtitleUrl;
+            if (url == null || url.isEmpty) return;
+            final result = await VideoHttp.getSubtitles(url);
+            if (result != null) data = (isData: true, id: result);
+          }
+          if (!current() || data == null) return;
+          vttSubtitles[index - 1] = data;
+        }
+        if (!current()) return;
+        final uri = data.isData ? 'memory://${data.id}' : data.id;
+        track = SubtitleTrack(uri, raw.lanDoc, raw.lan, uri: true);
+      }
+      if (!current()) return;
+      await source.run(() async {
+        if (!current()) return;
+        await player.setSubtitleTrack(track);
+        if (current()) vttSubtitlesIndex.value = index;
+      });
+    } catch (_) {
+      // Missing, malformed or retired subtitle work must not crash playback.
+    }
   }
 
   // interactive video
@@ -1379,16 +1430,25 @@ class VideoDetailController extends GetxController
   late final RxBool showSteinEdgeInfo = false.obs;
 
   Future<void> getSteinEdgeInfo([int? edgeId]) async {
+    final owner = _captureMetadataOwner(requireReadySource: false);
+    if (owner == null) return;
+    final generation = ++_steinGeneration;
+    final graph = graphVersion;
     steinEdgeInfo = null;
     try {
       final res = await Request().get(
         '/x/stein/edgeinfo_v2',
         queryParameters: {
-          'bvid': bvid,
-          'graph_version': graphVersion,
+          'bvid': owner.bvid,
+          'graph_version': graph,
           'edge_id': ?edgeId,
         },
       );
+      if (!_ownsMetadata(owner) ||
+          generation != _steinGeneration ||
+          graphVersion != graph) {
+        return;
+      }
       if (res.data['code'] == 0) {
         steinEdgeInfo = EdgeInfoData.fromJson(res.data['data']);
       } else {
@@ -1404,73 +1464,99 @@ class VideoDetailController extends GetxController
   late bool continuePlayingPart = Pref.continuePlayingPart;
 
   Future<void> _queryPlayInfo() async {
+    final owner = _captureMetadataOwner(requireReadySource: false);
+    if (owner == null) return;
+    final generation = ++_playInfoGeneration;
+    final selectionAtStart = _subtitleSelectionGeneration;
+    bool current() => _ownsMetadata(owner) && generation == _playInfoGeneration;
     vttSubtitles.clear();
     vttSubtitlesIndex.value = 0;
     if (plPlayerController.showViewPoints) {
       viewPointList.clear();
     }
-    final res = await VideoHttp.playInfo(
-      bvid: bvid,
-      cid: cid.value,
-      seasonId: seasonId,
-      epId: epId,
-    );
-    if (res case Success(:final response)) {
-      // interactive video
-      if (isUgc && graphVersion == null) {
-        try {
-          if (ugcIntroCtr.videoDetail.value.rights?.isSteinGate == 1) {
-            graphVersion = response.interaction?.graphVersion;
-            getSteinEdgeInfo();
-          }
-        } catch (e) {
-          if (kDebugMode) debugPrint('handle stein: $e');
-        }
-      }
-
-      if (isUgc && continuePlayingPart) {
-        continuePlayingPart = false;
-        final lastCid = response.lastPlayCid;
-        if (lastCid != null && lastCid != 0 && lastCid != cid.value) {
+    try {
+      final res = await VideoHttp.playInfo(
+        bvid: owner.bvid,
+        cid: owner.cid,
+        seasonId: seasonId,
+        epId: epId,
+      );
+      if (!current()) return;
+      if (res case Success(:final response)) {
+        // interactive video
+        if (isUgc && graphVersion == null) {
           try {
-            final pages = ugcIntroCtr.videoDetail.value.pages;
-            if (pages != null && pages.length > 1) {
-              final index = pages.indexWhere((item) => item.cid == lastCid);
-              if (index != -1) {
-                onAddItem(index);
-              }
+            if (ugcIntroCtr.videoDetail.value.rights?.isSteinGate == 1) {
+              graphVersion = response.interaction?.graphVersion;
+              getSteinEdgeInfo();
             }
+          } catch (e) {
+            if (kDebugMode) debugPrint('handle stein: $e');
+          }
+        }
+
+        if (isUgc && continuePlayingPart) {
+          continuePlayingPart = false;
+          final lastCid = response.lastPlayCid;
+          if (lastCid != null && lastCid != 0 && lastCid != cid.value) {
+            try {
+              final pages = ugcIntroCtr.videoDetail.value.pages;
+              if (pages != null && pages.length > 1) {
+                final index = pages.indexWhere((item) => item.cid == lastCid);
+                if (index != -1) {
+                  onAddItem(index);
+                }
+              }
+            } catch (_) {}
+          }
+        }
+
+        if (!current()) return;
+        if (plPlayerController.showViewPoints &&
+            response.viewPoints?.firstOrNull?.type == 2) {
+          try {
+            final duration = (data.timeLength! / 1000);
+            viewPointList.value = response.viewPoints!
+                .map((e) => e.toSegment(duration))
+                .toList();
           } catch (_) {}
         }
-      }
 
-      if (plPlayerController.showViewPoints &&
-          response.viewPoints?.firstOrNull?.type == 2) {
-        try {
-          final duration = (data.timeLength! / 1000);
-          viewPointList.value = response.viewPoints!
-              .map((e) => e.toSegment(duration))
-              .toList();
-        } catch (_) {}
-      }
-
-      if (response.subtitle?.subtitles case final sub? when (sub.isNotEmpty)) {
-        _setSubtitle(sub);
-      } else if (!Accounts.main.isLogin) {
-        final res = await DmGrpc.dmView(aid, cid.value);
-        if (res case Success(:final response)) {
-          if (DmGrpc.dmViewToSubtitle(response) case final sub?
-              when (sub.isNotEmpty)) {
-            _setSubtitle(sub);
-          }
-        } else {
-          res.toast();
+        if (!current() || selectionAtStart != _subtitleSelectionGeneration) {
+          return;
         }
+        if (response.subtitle?.subtitles case final sub?
+            when (sub.isNotEmpty)) {
+          await _setSubtitle(sub, owner);
+        } else if (!Accounts.main.isLogin) {
+          final res = await DmGrpc.dmView(owner.aid, owner.cid);
+          if (!current() || selectionAtStart != _subtitleSelectionGeneration) {
+            return;
+          }
+          if (res case Success(:final response)) {
+            if (DmGrpc.dmViewToSubtitle(response) case final sub?
+                when (sub.isNotEmpty)) {
+              await _setSubtitle(sub, owner);
+            }
+          } else {
+            res.toast();
+          }
+        }
+      }
+    } catch (e) {
+      if (current() && kDebugMode) {
+        debugPrint('play metadata failed: ${e.runtimeType}');
       }
     }
   }
 
-  Future<void> _setSubtitle(List<Subtitle> sub) async {
+  Future<void> _setSubtitle(
+    List<Subtitle> sub,
+    _EpisodeMetadataOwner owner,
+  ) async {
+    if (!_ownsMetadata(owner) || sub.isEmpty) return;
+    final selection = _subtitleSelectionGeneration;
+    vttSubtitles.clear();
     subtitles.value = sub;
     final idx = switch (Pref.subtitlePreferenceV2) {
       .off => 0,
@@ -1483,7 +1569,9 @@ class VideoDetailController extends GetxController
             ? 1
             : 0,
     };
-    await setSubtitle(idx);
+    if (_ownsMetadata(owner) && selection == _subtitleSelectionGeneration) {
+      await setSubtitle(idx);
+    }
   }
 
   void updateMediaListHistory(int aid) {
@@ -1593,14 +1681,18 @@ class VideoDetailController extends GetxController
   late final RxBool showDmTrendChart = true.obs;
 
   Future<void> _getDmTrend() async {
+    final owner = _captureMetadataOwner(requireReadySource: false);
+    if (owner == null) return;
+    final generation = ++_dmTrendGeneration;
+    bool current() => _ownsMetadata(owner) && generation == _dmTrendGeneration;
     dmTrend.value = LoadingState<List<double>>.loading();
     try {
       final res = await Request().get(
         'https://bvc.bilivideo.com/pbp/data',
         queryParameters: {
-          'aid': aid,
-          'bvid': bvid,
-          'cid': cid.value,
+          'aid': owner.aid,
+          'bvid': owner.bvid,
+          'cid': owner.cid,
           'r': 'loader',
         },
         options: Options(
@@ -1611,6 +1703,7 @@ class VideoDetailController extends GetxController
           },
         ),
       );
+      if (!current()) return;
       dynamic json;
       try {
         json = (res.data['modules'] as List).first['params']['data'];
@@ -1625,6 +1718,7 @@ class VideoDetailController extends GetxController
       }
       dmTrend.value = const Error(null);
     } catch (e) {
+      if (!current()) return;
       dmTrend.value = const Error(null);
       if (kDebugMode) debugPrint('_getDmTrend: $e');
     }
