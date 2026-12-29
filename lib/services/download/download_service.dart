@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert' show jsonDecode, jsonEncode;
-import 'dart:io' show Directory, File;
+import 'dart:io' show Directory, File, FileSystemException, Platform;
 
 import 'package:PiliPlus/grpc/dm.dart';
 import 'package:PiliPlus/http/download.dart';
@@ -44,6 +44,7 @@ class DownloadService extends GetxService {
   static const _maxDanmakuConcurrency = 4;
 
   final _downloadLock = Lock();
+  final _entryJsonLock = Lock();
 
   final flagNotifier = SetNotifier();
   final waitDownloadQueue = RxList<BiliDownloadEntryInfo>();
@@ -106,24 +107,27 @@ class DownloadService extends GetxService {
       if (entryDir is Directory) {
         final entryDirPath = entryDir.path;
         final entryFile = File(path.join(entryDirPath, _entryFile));
-        if (entryFile.existsSync()) {
-          try {
-            final entryJson = await entryFile.readAsString();
-            final entry =
-                BiliDownloadEntryInfo.fromJson(
-                    jsonDecode(entryJson),
-                    entryDirPath,
-                  )
-                  ..pageDirPath = pageDir.path
-                  ..entryDirPath = entryDirPath;
-            if (entry.isCompleted) {
-              result.add(entry);
-            } else {
-              waitDownloadQueue.add(entry..status = DownloadStatus.wait);
-            }
-          } catch (_) {
-            if (kDebugMode) rethrow;
+        try {
+          // Coordinate in-process readers with replacement on Windows.
+          final entryJson = await _entryJsonLock.synchronized<String?>(() {
+            if (!entryFile.existsSync()) return null;
+            return entryFile.readAsString();
+          });
+          if (entryJson == null) continue;
+          final entry =
+              BiliDownloadEntryInfo.fromJson(
+                  jsonDecode(entryJson),
+                  entryDirPath,
+                )
+                ..pageDirPath = pageDir.path
+                ..entryDirPath = entryDirPath;
+          if (entry.isCompleted) {
+            result.add(entry);
+          } else {
+            waitDownloadQueue.add(entry..status = DownloadStatus.wait);
           }
+        } catch (_) {
+          if (kDebugMode) rethrow;
         }
       }
     }
@@ -276,7 +280,7 @@ class DownloadService extends GetxService {
     final entryDir = await _getDownloadEntryDir(entry);
     final entryDirPath = entryDir.path;
     final entryJsonFile = File(path.join(entryDirPath, _entryFile));
-    await entryJsonFile.writeAsString(jsonEncode(entry.toJson()));
+    await _writeEntryJson(entryJsonFile, entry);
     entry
       ..pageDirPath = entryDir.parent.path
       ..entryDirPath = entryDirPath
@@ -703,7 +707,41 @@ class DownloadService extends GetxService {
 
   Future<void> _updateBiliDownloadEntryJson(BiliDownloadEntryInfo entry) {
     final entryJsonFile = File(path.join(entry.entryDirPath, _entryFile));
-    return entryJsonFile.writeAsString(jsonEncode(entry.toJson()));
+    return _writeEntryJson(entryJsonFile, entry);
+  }
+
+  // The two media transfers and metadata refreshes can complete together.
+  // Serialize writes separately from the download lock (which itself awaits
+  // metadata writes), and replace only a fully written same-volume snapshot.
+  Future<void> _writeEntryJson(File destination, BiliDownloadEntryInfo entry) {
+    return _entryJsonLock.synchronized(() async {
+      final staging = await destination.parent.createTemp('.pilidesk-entry-');
+      try {
+        final pending = File(path.join(staging.path, _entryFile));
+        await pending.writeAsString(jsonEncode(entry.toJson()), flush: true);
+        // Windows readers can temporarily hold the target without delete
+        // sharing. Wait briefly for their handles to close; never delete the
+        // existing record or fall back to a non-atomic copy to force a rename.
+        for (var attempt = 0; ; attempt++) {
+          try {
+            await pending.rename(destination.path);
+            break;
+          } on FileSystemException catch (error) {
+            final code = error.osError?.errorCode;
+            if (!Platform.isWindows ||
+                (code != 5 && code != 32 && code != 33) ||
+                attempt >= 11) {
+              rethrow;
+            }
+            await Future<void>.delayed(
+              Duration(milliseconds: 5 * (attempt + 1)),
+            );
+          }
+        }
+      } finally {
+        await staging.tryDel(recursive: true);
+      }
+    });
   }
 
   void _onReceive(int progress, int total) {
@@ -842,6 +880,8 @@ class DownloadService extends GetxService {
       }
     }
     if (isDelete) {
+      // The caller may immediately delete the entry directory.
+      await _entryJsonLock.synchronized(() {});
       _curCid = null;
       curDownload.value = null;
     } else {

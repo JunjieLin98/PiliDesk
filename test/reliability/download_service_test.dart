@@ -18,6 +18,7 @@ class _Media implements HttpClientAdapter {
   final video = StreamController<Uint8List>();
   final audio = StreamController<Uint8List>();
   final requests = <RequestOptions>[];
+  int segmentRequests = 0;
 
   @override
   Future<ResponseBody> fetch(
@@ -26,6 +27,27 @@ class _Media implements HttpClientAdapter {
     Future<void>? cancel,
   ) {
     requests.add(req);
+    if (req.path.endsWith('/skipSegments')) {
+      final call = segmentRequests++;
+      return Future.value(
+        ResponseBody.fromString(
+          jsonEncode(
+            List.generate(
+              call.isEven ? 1800 : 1,
+              (index) => {
+                'category': 'sponsor',
+                'segment': [1, 2],
+                'UUID': 'fixture-$call-$index',
+              },
+            ),
+          ),
+          200,
+          headers: {
+            'content-type': ['application/json'],
+          },
+        ),
+      );
+    }
     if (req.path.endsWith('.bin')) {
       final first = req.path.contains('video.bin');
       return Future.value(
@@ -125,6 +147,10 @@ void main() {
       bvid: 'fixture',
       pageData: PageInfo(cid: 84, page: 1, hasAlias: false, tid: 0),
     )..entryDirPath = dir.path;
+    // Production creates entry.json before queuing the download.
+    await File.fromUri(dir.uri.resolve('entry.json')).writeAsString(
+      jsonEncode(entry.toJson()),
+    );
     media = _Media();
     Request.dio.httpClientAdapter = media;
     service = DownloadService()..cachePlayInfo = false;
@@ -192,6 +218,60 @@ void main() {
       );
     });
   }
+  test(
+    'overlapping entry metadata updates keep a coherent JSON record',
+    () async {
+      final file = File.fromUri(dir.uri.resolve('entry.json'));
+      final invalidReads = <String>[];
+      var done = false;
+      var reads = 0;
+      final reader = () async {
+        while (!done) {
+          try {
+            final record = jsonDecode(await file.readAsString());
+            if (record is! Map<String, dynamic> || record['avid'] != 42) {
+              invalidReads.add('unexpected entry record');
+            }
+          } on FileSystemException catch (error) {
+            // An external Windows reader racing a replacement can receive a
+            // transient sharing error. The application reader uses the same
+            // lock as writers; external readers may retry, but malformed JSON
+            // (the regression) must never be accepted.
+            final code = error.osError?.errorCode;
+            if (Platform.isWindows && (code == 5 || code == 32 || code == 33)) {
+              await Future<void>.delayed(const Duration(milliseconds: 2));
+              continue;
+            }
+            invalidReads.add(error.runtimeType.toString());
+          } catch (error) {
+            invalidReads.add(error.runtimeType.toString());
+          }
+          reads++;
+          await Future<void>.delayed(Duration.zero);
+        }
+      }();
+      try {
+        final results = await Future.wait(
+          List.generate(
+            12,
+            (_) => service.updateUgcSegments(entry),
+          ),
+        );
+        expect(results, everyElement(isTrue));
+      } finally {
+        done = true;
+        await reader;
+      }
+      expect(reads, greaterThan(0));
+      expect(
+        invalidReads,
+        isEmpty,
+        reason: 'entry.json readers must see a complete snapshot',
+      );
+      final saved = jsonDecode(await file.readAsString());
+      expect(saved['segments'], entry.toJson()['segments']);
+    },
+  );
   test('truncated audio cannot certify a complete video', () async {
     await finish(media.video, [1, 2, 3, 4]);
     await finish(media.audio, [5, 6]);
