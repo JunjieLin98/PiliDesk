@@ -63,6 +63,15 @@ class AccountManager extends Interceptor {
     }
     final account = _bindRequestAccount(options);
     if (account is NoAccount) return handler.next(options);
+    if (account is LoginAccount && account.isRetired) {
+      return handler.reject(
+        DioException.requestCancelled(
+          requestOptions: options,
+          reason: 'Account retired',
+        ),
+        false,
+      );
+    }
 
     if (!account.isLogin && path == Api.heartBeat) {
       return handler.reject(
@@ -199,6 +208,8 @@ class AccountManager extends Interceptor {
   }
 
   static void toast(DioException err) {
+    // Deliberate cancellation (including a retired account) is not a user error.
+    if (err.type == DioExceptionType.cancel) return;
     const skipShow = [
       'heartbeat',
       'history/report',
@@ -267,6 +278,7 @@ class AccountManager extends Interceptor {
     final account = options.extra['account'] as Account?;
     if (account == null ||
         options.extra[deferCookiePersistenceKey] == true ||
+        (account is LoginAccount && account.isRetired) ||
         account is NoAccount ||
         !_isAccountOrigin(options.uri) ||
         _isAppOrigin(options.uri)) {

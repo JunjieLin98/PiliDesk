@@ -1,22 +1,23 @@
-import 'dart:async' show FutureOr;
-import 'dart:io' show Platform;
+import 'dart:io' show Cookie, Platform;
 
 import 'package:PiliPlus/desktop/windows/web_session.dart';
 import 'package:PiliPlus/http/loading_state.dart';
 import 'package:PiliPlus/http/user.dart';
 import 'package:PiliPlus/services/account_service.dart';
+import 'package:PiliPlus/services/logger.dart' show logger;
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
+import 'package:PiliPlus/utils/global_data.dart';
 import 'package:PiliPlus/utils/linux_cookie_manager.dart';
 import 'package:PiliPlus/utils/path_utils.dart' show appSupportDirPath;
 import 'package:PiliPlus/utils/request_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/utils.dart';
+import 'package:PiliPlus/utils/web_navigation_policy.dart';
 import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart' show Digest;
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' as web;
-import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as path;
 
@@ -32,105 +33,171 @@ abstract final class LoginUtils {
         ),
       );
     },
-    prime: (profile) async {
-      try {
-        await _writeCookies(null, profile);
-      } catch (_) {
-        await profile.dispose();
-        rethrow;
-      }
-    },
+    prime: (profile) => _replaceCookies(Accounts.main, profile),
   );
 
-  static FutureOr setWebCookie([Account? account]) {
-    if (Platform.isLinux) return null;
-    if (Platform.isWindows) {
-      return windowsWeb.ifActive((profile) async {
-        await _writeCookies(account, profile);
-      });
-    }
-    return _writeCookies(account, null);
-  }
+  static Future<void> _mobileCookieTail = Future.value();
 
-  static Future<List<bool>> _writeCookies(
-    Account? account,
-    web.WebViewEnvironment? webViewEnvironment,
+  static Future<void> _mobileCookieOperation(
+    Future<void> Function() operation,
   ) {
-    final cookies = (account ?? Accounts.main).cookieJar.toList();
-    final webManager = web.CookieManager.instance(
-      webViewEnvironment: webViewEnvironment,
+    final result = _mobileCookieTail.then((_) => operation());
+    _mobileCookieTail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
     );
-    return Future.wait(
-      cookies.map(
-        (cookie) => webManager.setCookie(
-          url: web.WebUri(
-            '${Platform.isWindows ? 'https://' : ''}${cookie.domain}',
-          ),
-          name: cookie.name,
-          value: cookie.value,
-          path: cookie.path ?? '/',
-          domain: cookie.domain,
-          isSecure: cookie.secure,
-          isHttpOnly: cookie.httpOnly,
-        ),
-      ),
-    );
+    return result;
   }
 
-  static Future<void> onLoginMain() async {
-    final account = Accounts.main;
-    final res = await UserHttp.userInfo();
-    if (res case Success(:final response)) {
-      setWebCookie(account);
-      RequestUtils.syncHistoryStatus();
-      if (response.isLogin == true) {
-        final accountService = Get.find<AccountService>()
-          ..face.value = response.face!;
+  // A domain attribute may start with a dot, but a URL host may not.
+  static Uri? cookieOrigin(Cookie cookie) {
+    final domain = (cookie.domain ?? '.bilibili.com').toLowerCase();
+    final host = domain.replaceFirst(RegExp(r'^\.'), '');
+    final cookiePath = cookie.path ?? '/';
+    if (!WebNavigationPolicy.isBiliHost(host) || !cookiePath.startsWith('/')) {
+      return null;
+    }
+    final uri = Uri(scheme: 'https', host: host, path: cookiePath);
+    return WebNavigationPolicy.isBiliHttps(uri) ? uri : null;
+  }
 
-        if (accountService.isLogin.value) {
-          accountService.isLogin.refresh();
-        } else {
-          accountService.isLogin.value = true;
+  static Future<void> setWebCookie([Account? account]) async {
+    final owner = account ?? Accounts.main;
+    if (!identical(Accounts.main, owner) || Platform.isLinux) return;
+    try {
+      if (Platform.isWindows) {
+        await windowsWeb.ifActive((profile) => _replaceCookies(owner, profile));
+      } else {
+        await _mobileCookieOperation(() => _replaceCookies(owner, null));
+      }
+    } catch (_) {
+      // The Windows session marks a failed mutation for re-prime and the
+      // frame waits for the next successful open. Native login still works.
+      logger.w('Unable to synchronize embedded browser session');
+    }
+  }
+
+  static Future<void> _clearCookies(web.WebViewEnvironment? profile) async {
+    final manager = web.CookieManager.instance(webViewEnvironment: profile);
+    if (!await manager.deleteAllCookies()) {
+      throw StateError('Embedded browser cookie clear failed');
+    }
+  }
+
+  static Future<void> _replaceCookies(
+    Account owner,
+    web.WebViewEnvironment? profile,
+  ) async {
+    if (!identical(Accounts.main, owner)) return;
+    // This is the app's isolated WebView store, not the user's desktop browser.
+    // Do not retain previous-account cookies that are absent in the new jar.
+    await _clearCookies(profile);
+    final manager = web.CookieManager.instance(webViewEnvironment: profile);
+    for (final cookie in owner.cookieJar.toList()) {
+      if (!identical(Accounts.main, owner)) {
+        throw StateError('Account changed during cookie synchronization');
+      }
+      final origin = cookieOrigin(cookie);
+      if (origin == null) continue;
+      if (!await manager.setCookie(
+        url: web.WebUri.uri(origin),
+        name: cookie.name,
+        value: cookie.value,
+        path: cookie.path ?? '/',
+        domain: cookie.domain ?? '.bilibili.com',
+        isSecure: true,
+        isHttpOnly: cookie.httpOnly || cookie.name.toLowerCase() == 'sessdata',
+      )) {
+        throw StateError('Embedded browser cookie write failed');
+      }
+    }
+    if (!identical(Accounts.main, owner)) {
+      throw StateError('Account changed during cookie synchronization');
+    }
+  }
+
+  static Future<void> _clearWebCookie(Account owner) async {
+    try {
+      if (!identical(Accounts.main, owner)) return;
+      if (Platform.isLinux) {
+        await LinuxCookieManager.deleteAllCookies();
+      } else if (Platform.isWindows) {
+        await windowsWeb.clearOnLogout((profile) async {
+          if (identical(Accounts.main, owner)) await _clearCookies(profile);
+        });
+      } else {
+        await _mobileCookieOperation(() async {
+          if (identical(Accounts.main, owner)) await _clearCookies(null);
+        });
+      }
+    } catch (_) {
+      // If WebView2 is unavailable, native logout can still complete. A
+      // later successful open clears the disk profile before seeding it.
+      logger.w('Unable to clear embedded browser session');
+    }
+  }
+
+  // Call synchronously at selection change, before awaited network/box work.
+  static Future<void> prepareMainAccount(Account owner) async {
+    if (!identical(Accounts.main, owner)) return;
+    final synchronization = owner.isLogin
+        ? setWebCookie(owner)
+        : _clearWebCookie(owner);
+    if (Get.isRegistered<AccountService>()) {
+      Get.find<AccountService>()
+        ..face.value = ''
+        ..isLogin.value = false;
+    }
+    GlobalData().coins = null;
+    await Future.wait([
+      synchronization,
+      GStorage.userInfo.delete('userInfoCache'),
+    ]);
+  }
+
+  static Future<void> onLoginMain([
+    Account? account,
+    bool syncCookies = true,
+  ]) async {
+    final owner = account ?? Accounts.main;
+    if (!owner.isLogin || !identical(Accounts.main, owner)) return;
+    try {
+      if (syncCookies) await prepareMainAccount(owner);
+      if (!identical(Accounts.main, owner)) return;
+      final res = await UserHttp.userInfo(owner);
+      if (!identical(Accounts.main, owner)) return;
+      if (res case Success(:final response)) {
+        if (response.isLogin != true || response.mid != owner.mid) return;
+        if (Get.isRegistered<AccountService>()) {
+          final service = Get.find<AccountService>()
+            ..face.value = response.face ?? '';
+          if (service.isLogin.value) {
+            service.isLogin.refresh();
+          } else {
+            service.isLogin.value = true;
+          }
         }
-
-        SmartDialog.showToast('main登录成功');
         if (response != Pref.userInfoCache) {
           await GStorage.userInfo.put('userInfoCache', response);
         }
-      }
-    } else {
-      // 获取用户信息失败
-      final errMsg = res.toString();
-      if (errMsg == '账号未登录') {
-        await Accounts.deleteAll({account});
-        SmartDialog.showNotify(
-          msg: '登录失败，请检查cookie是否正确，$errMsg',
-          notifyType: .warning,
-        );
+        if (identical(Accounts.main, owner)) {
+          await RequestUtils.syncHistoryStatus();
+        }
+      } else if (res.toString() == '账号未登录') {
+        await Accounts.deleteAll({owner});
       } else {
-        SmartDialog.showToast(errMsg);
+        logger.w('Unable to load selected account information');
       }
+    } catch (_) {
+      logger.w('Unable to load selected account information');
     }
   }
 
-  static Future<void> onLogoutMain() {
-    Get.find<AccountService>()
-      ..face.value = ''
-      ..isLogin.value = false;
-
-    return Future.wait([
-      if (Platform.isLinux)
-        LinuxCookieManager.deleteAllCookies()
-      else if (Platform.isWindows)
-        windowsWeb.forLogout().then(
-          (profile) => web.CookieManager.instance(
-            webViewEnvironment: profile,
-          ).deleteAllCookies(),
-        )
-      else
-        web.CookieManager.instance().deleteAllCookies(),
-      GStorage.userInfo.delete('userInfoCache'),
-    ]);
+  static Future<void> onLogoutMain([Account? account]) async {
+    final owner = account ?? Accounts.main;
+    if (!owner.isLogin && identical(Accounts.main, owner)) {
+      await prepareMainAccount(owner);
+    }
   }
 
   static String generateBuvid() {

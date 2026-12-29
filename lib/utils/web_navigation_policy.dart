@@ -38,8 +38,12 @@ abstract final class WebNavigationPolicy {
     return null;
   }
 
-  static bool isBiliHost(String host) =>
-      host == 'bilibili.com' || host.endsWith('.bilibili.com');
+  static final _biliHost = RegExp(
+    r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*bilibili\.com$',
+    caseSensitive: false,
+  );
+
+  static bool isBiliHost(String host) => _biliHost.hasMatch(host);
 
   static bool isBiliHttps(Uri? uri) =>
       isWebUri(uri) && uri!.scheme == 'https' && isBiliHost(uri.host);

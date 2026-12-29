@@ -44,7 +44,8 @@ class Request {
     LoginUtils.setWebCookie();
 
     if (Accounts.main.isLogin) {
-      final coin = Pref.userInfoCache?.money;
+      final cached = Pref.userInfoCache;
+      final coin = cached?.mid == Accounts.main.mid ? cached?.money : null;
       if (coin == null) {
         setCoin();
       } else {
@@ -54,7 +55,9 @@ class Request {
   }
 
   static Future<void> setCoin() async {
-    final res = await UserHttp.getCoin();
+    final owner = Accounts.main;
+    final res = await UserHttp.getCoin(owner);
+    if (!identical(Accounts.main, owner)) return;
     if (res case Success(:final response)) {
       GlobalData().coins = response;
     }

@@ -19,17 +19,39 @@ class WindowsWebFrame extends StatefulWidget {
 }
 
 class _WindowsWebFrameState extends State<WindowsWebFrame> {
-  late var _profile = LoginUtils.windowsWeb.open();
+  late Future<WebViewEnvironment> _profile;
+
+  @override
+  void initState() {
+    super.initState();
+    _profile = LoginUtils.windowsWeb.open();
+    LoginUtils.windowsWeb.revision.addListener(_accountChanged);
+  }
+
+  void _accountChanged() {
+    if (mounted) setState(() => _profile = LoginUtils.windowsWeb.open());
+  }
+
+  @override
+  void dispose() {
+    LoginUtils.windowsWeb.revision.removeListener(_accountChanged);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<WebViewEnvironment>(
       future: _profile,
       builder: (_, snapshot) {
-        if (snapshot.hasData) return widget.builder(snapshot.requireData);
+        if (snapshot.connectionState == ConnectionState.done &&
+            snapshot.hasData) {
+          return widget.builder(snapshot.requireData);
+        }
         return Material(
           child: Center(
-            child: snapshot.hasError
+            child:
+                snapshot.connectionState == ConnectionState.done &&
+                    snapshot.hasError
                 ? Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [

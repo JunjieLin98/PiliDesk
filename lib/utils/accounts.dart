@@ -38,7 +38,11 @@ abstract final class Accounts {
     return _recent;
   }
 
-  static bool get isMainVip => Pref.userInfoCache?.vipStatus == 1;
+  static bool get isMainVip {
+    final cached = Pref.userInfoCache;
+    return main.isLogin && cached?.mid == main.mid && cached?.vipStatus == 1;
+  }
+
   static bool get isVideoVip => main == video ? isMainVip : true;
   static Account get main => accountMode[AccountType.main.index];
   static Account get video => accountMode[AccountType.video.index];
@@ -61,62 +65,142 @@ abstract final class Accounts {
     );
   }
 
-  static Future<void> refresh() {
-    for (final a in account.values) {
+  static void _restoreModes(Iterable<LoginAccount> stored) {
+    accountMode.fillRange(0, accountMode.length, AnonymousAccount());
+    for (final a in stored) {
       for (final t in a.type) {
         accountMode[t.index] = a;
       }
     }
-    return Future.wait(
-      (accountMode.toSet()..removeWhere((i) => i.activated)).map(
-        Request.buvidActive,
-      ),
-    );
+  }
+
+  static Future<void> _activateSelected() => Future.wait(
+    (accountMode.toSet()..removeWhere((i) => i.activated)).map(
+      Request.buvidActive,
+    ),
+  );
+
+  static Future<void> refresh() {
+    _restoreModes(account.values);
+    return _activateSelected();
   }
 
   static Future<void> clear() async {
     clearRecentPlayback();
-    await account.clear();
-    for (int i = 0; i < AccountType.values.length; i++) {
-      accountMode[i] = AnonymousAccount();
+    for (final stored in [
+      ...account.values,
+      ...accountMode.whereType<LoginAccount>(),
+    ]) {
+      stored.retire();
     }
+    accountMode.fillRange(0, accountMode.length, AnonymousAccount());
+    final logout = LoginUtils.onLogoutMain(main);
+    await Future.wait([account.clear(), logout]);
     await AnonymousAccount().delete();
     Request.buvidActive(AnonymousAccount());
   }
 
   static Future<void> deleteAll(Set<Account> accounts) async {
     clearRecentPlayback();
-    final isLoginMain = Accounts.main.isLogin;
+    final previousMain = main;
     for (int i = 0; i < AccountType.values.length; i++) {
-      if (accounts.contains(accountMode[i])) {
+      if (accounts.any((candidate) => identical(candidate, accountMode[i]))) {
         accountMode[i] = AnonymousAccount();
       }
     }
-    await Future.wait(accounts.map((i) => i.delete()));
-    if (isLoginMain && !Accounts.main.isLogin) {
-      await LoginUtils.onLogoutMain();
+    final logout = !identical(previousMain, main)
+        ? LoginUtils.onLogoutMain(main)
+        : null;
+    await Future.wait([
+      ?logout,
+      ...accounts.map((candidate) => candidate.delete()),
+    ]);
+  }
+
+  // Login is an identity replacement, not merely another Hive write. Preserve
+  // assigned roles of the same UID and retire previous instances before any
+  // delayed response has a chance to persist them back into the box.
+  static Future<void> installLogin(LoginAccount replacement) async {
+    final key = replacement.mid.toString();
+    final old = account.get(key);
+    if (identical(old, replacement)) return;
+    old?.retire();
+    replacement.type.clear();
+    var replacesMain = false;
+    for (final role in AccountType.values) {
+      final previous = accountMode[role.index];
+      if (previous is LoginAccount && previous.mid == replacement.mid) {
+        previous.retire();
+        replacement.type.add(role);
+        accountMode[role.index] = replacement;
+        if (role == AccountType.main) replacesMain = true;
+      }
+    }
+    if (replacement.type.isNotEmpty) clearRecentPlayback();
+    final synchronization = replacesMain
+        ? LoginUtils.prepareMainAccount(replacement)
+        : null;
+    await Future.wait([account.put(key, replacement), ?synchronization]);
+    if (replacesMain && identical(main, replacement)) {
+      await LoginUtils.onLoginMain(replacement, false);
     }
   }
 
-  static Future<void> set(AccountType key, Account account) async {
-    if (key != AccountType.recommend && !identical(accountMode[key.index], account)) {
+  static Future<void> set(AccountType key, Account account) =>
+      setModes({key: account});
+
+  static Future<void> setModes(Map<AccountType, Account> selection) async {
+    final changed = <AccountType, Account>{};
+    final affected = Set<Account>.identity();
+
+    // Resolve and publish all roles synchronously before any disk or network
+    // await. A second dialog cannot interleave a stale half of the first.
+    for (final entry in selection.entries) {
+      final role = entry.key;
+      var target = entry.value;
+      if (target is LoginAccount) {
+        final stored = account.get(target.mid.toString());
+        if (stored == null) continue;
+        target = stored;
+      }
+      final previous = accountMode[role.index];
+      if (identical(previous, target)) continue;
+      previous.type.remove(role);
+      accountMode[role.index] = target..type.add(role);
+      changed[role] = target;
+      affected
+        ..add(previous)
+        ..add(target);
+    }
+    if (changed.isEmpty) return;
+    if (changed.keys.any((role) => role != AccountType.recommend)) {
       clearRecentPlayback();
     }
-    final oldAccount = accountMode[key.index]..type.remove(key);
-    accountMode[key.index] = account..type.add(key);
-    await Future.wait([?account.onChange(), ?oldAccount.onChange()]);
-    if (!account.activated) await Request.buvidActive(account);
-    switch (key) {
-      case AccountType.main:
-        await (account.isLogin
-            ? LoginUtils.onLoginMain()
-            : LoginUtils.onLogoutMain());
-        break;
-      case AccountType.heartbeat:
-        MineController.anonymity.value = !account.isLogin;
-        break;
-      default:
-        break;
+    final selectedMain = changed[AccountType.main];
+    final selectedHeartbeat = changed[AccountType.heartbeat];
+    if (selectedHeartbeat != null) {
+      MineController.anonymity.value = !selectedHeartbeat.isLogin;
+    }
+    final synchronization = selectedMain == null
+        ? null
+        : LoginUtils.prepareMainAccount(selectedMain);
+    await Future.wait([
+      for (final owner in affected) ?owner.onChange(),
+      ?synchronization,
+    ]);
+    final active = Set<Account>.identity();
+    for (final entry in changed.entries) {
+      if (identical(accountMode[entry.key.index], entry.value)) {
+        active.add(entry.value);
+      }
+    }
+    await Future.wait(
+      active.where((owner) => !owner.activated).map(Request.buvidActive),
+    );
+    if (selectedMain != null &&
+        selectedMain.isLogin &&
+        identical(main, selectedMain)) {
+      await LoginUtils.onLoginMain(selectedMain, false);
     }
   }
 
@@ -126,14 +210,34 @@ abstract final class Accounts {
   }
 
   static Future<void> importJsonAccount(Map<String, dynamic> json) async {
-    final res = json.map(
+    final replacements = json.map(
       (key, value) => MapEntry(key, LoginAccount.fromJson(value)),
     );
-    await Accounts.account.putAll(res);
-    await Accounts.refresh();
+    for (final entry in replacements.entries) {
+      if (entry.key != entry.value.mid.toString()) {
+        throw const FormatException('Account key does not match UID');
+      }
+    }
+    final previousMain = main;
+    for (final key in replacements.keys) {
+      account.get(key)?.retire();
+    }
+    final merged = {
+      for (final stored in account.values) stored.mid.toString(): stored,
+      ...replacements,
+    };
+    final writing = account.putAll(replacements);
+    _restoreModes(merged.values);
+    final refreshing = _activateSelected();
+    clearRecentPlayback();
+    final selected = main;
+    final synchronization = !identical(previousMain, selected)
+        ? LoginUtils.prepareMainAccount(selected)
+        : null;
+    await Future.wait([writing, refreshing, ?synchronization]);
     MineController.anonymity.value = !Accounts.heartbeat.isLogin;
-    if (Accounts.main.isLogin) {
-      await LoginUtils.onLoginMain();
+    if (selected.isLogin && identical(main, selected)) {
+      await LoginUtils.onLoginMain(selected, false);
     }
   }
 }

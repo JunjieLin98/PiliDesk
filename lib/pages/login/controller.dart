@@ -296,10 +296,12 @@ class LoginPageController extends GetxController
       );
       if (result.data['code'] == 0) {
         try {
-          await LoginAccount(
-            // Save the exact same values that were validated by the server.
-            cookieJar: BiliCookieJar.fromJson(cookies),
-          ).onChange();
+          await Accounts.installLogin(
+            LoginAccount(
+              // Save the exact same values that were validated by the server.
+              cookieJar: BiliCookieJar.fromJson(cookies),
+            ),
+          );
           if (!Accounts.main.isLogin) await switchAccountDialog(Get.context!);
           SmartDialog.showToast('登录成功');
           Get.back();
@@ -318,9 +320,11 @@ class LoginPageController extends GetxController
   Future<void> _saveCookieAccount(Map<String, String> cookies) async {
     try {
       SmartDialog.showToast('正在保存身份信息');
-      await LoginAccount(
-        cookieJar: BiliCookieJar.fromJson(cookies),
-      ).onChange();
+      await Accounts.installLogin(
+        LoginAccount(
+          cookieJar: BiliCookieJar.fromJson(cookies),
+        ),
+      );
       if (!Accounts.main.isLogin) await switchAccountDialog(Get.context!);
       SmartDialog.showToast('登录成功');
       Get.back();
@@ -982,12 +986,8 @@ class LoginPageController extends GetxController
       accessKey: tokenInfo['access_token'],
       refresh: tokenInfo['refresh_token'],
     );
-    await Future.wait([?account.onChange(), AnonymousAccount().delete()]);
-    for (int i = 0; i < AccountType.values.length; i++) {
-      if (Accounts.accountMode[i].mid == account.mid) {
-        Accounts.accountMode[i] = account;
-      }
-    }
+    await Accounts.installLogin(account);
+    await AnonymousAccount().delete();
     if (Accounts.main.isLogin) {
       SmartDialog.showToast('登录成功');
     } else {
@@ -1111,17 +1111,14 @@ class LoginPageController extends GetxController
               child: Text('取消', style: TextStyle(color: colorScheme.outline)),
             ),
             TextButton(
-              onPressed: () {
+              onPressed: () async {
                 Get.back();
-                for (final type in AccountType.values) {
-                  final index = type.index;
-                  final account = quickSelect
-                      ? selectAccount.first
-                      : selectAccount[index];
-                  if (account != Accounts.accountMode[index]) {
-                    Accounts.set(type, account);
-                  }
-                }
+                await Accounts.setModes({
+                  for (final type in AccountType.values)
+                    type: quickSelect
+                        ? selectAccount.first
+                        : selectAccount[type.index],
+                });
               },
               child: const Text('确定'),
             ),

@@ -49,9 +49,10 @@ abstract final class RequestUtils {
       return;
     }
     final res = await UserHttp.historyStatus(account: account);
+    if (!identical(Accounts.history, account)) return;
     if (res case Success(:final response)) {
       if (response) Accounts.clearRecentPlayback();
-      GStorage.localCache.put(LocalCacheKey.historyPause, response);
+      await GStorage.localCache.put(LocalCacheKey.historyPause, response);
     }
   }
 

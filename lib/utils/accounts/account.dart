@@ -115,10 +115,24 @@ class LoginAccount extends Account {
 
   bool _hasDelete = false;
 
+  bool get isRetired => _hasDelete;
+
+  void retire() {
+    _hasDelete = true;
+    _accessKey = null;
+    _refresh = null;
+    _grpcHeaders = null;
+  }
+
   @override
   Future<void> delete() {
-    _hasDelete = true;
-    return Future.wait([cookieJar.deleteAll(), _box.delete(_midStr)]);
+    final key = _midStr;
+    final isCurrent = identical(_box.get(key), this);
+    retire();
+    return Future.wait([
+      cookieJar.deleteAll(),
+      if (isCurrent) _box.delete(key),
+    ]);
   }
 
   @override
@@ -279,8 +293,9 @@ class LoginAccount extends Account {
         _refresh = refresh;
         _expiresIn = now + lifetime;
         _grpcHeaders = null;
-        ((cookieJar.domainCookies['bilibili.com'] ??= {})['/'] ??= {})
-            .addAll(updatedCookies);
+        ((cookieJar.domainCookies['bilibili.com'] ??= {})['/'] ??= {}).addAll(
+          updatedCookies,
+        );
         await onChange();
 
         if (_isStoredAccount && identical(Accounts.main, this)) {

@@ -35,11 +35,18 @@ abstract final class UserHttp {
   //   }
   // }
 
-  static Future<LoadingState<UserInfoData>> userInfo() async {
-    final res = await Request().get(Api.userInfo);
+  static Future<LoadingState<UserInfoData>> userInfo([Account? account]) async {
+    final owner = account ?? Accounts.main;
+    final res = await Request().get(
+      Api.userInfo,
+      options: Options(extra: {'account': owner}),
+    );
     if (res.data['code'] == 0) {
-      UserInfoData data = UserInfoData.fromJson(res.data['data']);
-      GlobalData().coins = data.money;
+      final data = UserInfoData.fromJson(res.data['data']);
+      if (identical(Accounts.main, owner) &&
+          (!owner.isLogin || data.mid == owner.mid)) {
+        GlobalData().coins = data.money;
+      }
       return Success(data);
     } else {
       return Error(res.data['message']);
@@ -384,8 +391,11 @@ abstract final class UserHttp {
     }
   }
 
-  static Future<LoadingState<num?>> getCoin() async {
-    final res = await Request().get(Api.getCoin);
+  static Future<LoadingState<num?>> getCoin([Account? account]) async {
+    final res = await Request().get(
+      Api.getCoin,
+      options: Options(extra: {'account': account ?? Accounts.main}),
+    );
     if (res.data['code'] == 0) {
       return Success(res.data['data']?['money']);
     } else {
