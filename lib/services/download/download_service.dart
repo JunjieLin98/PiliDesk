@@ -26,10 +26,10 @@ import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
 import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/models_new/video/video_detail/episode.dart' as ugc;
 import 'package:PiliPlus/models_new/video/video_detail/page.dart';
-import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/models_new/video/video_play_info/view_point.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/services/download/download_manager.dart';
+import 'package:PiliPlus/services/download/download_subtitles.dart';
 import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
 import 'package:PiliPlus/utils/cache_manager.dart';
@@ -41,7 +41,6 @@ import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:PiliPlus/utils/subtitle_utils.dart';
 import 'package:dio/dio.dart' show CancelToken, Options;
 import 'package:flutter/foundation.dart'
     show kDebugMode, debugPrint, VoidCallback;
@@ -54,6 +53,7 @@ final class _EntryOwner {
   _EntryOwner(this.entry);
   final BiliDownloadEntryInfo entry;
   bool valid = true;
+  int playInfoRevision = 0;
 }
 
 // A retry is a new transfer, even for the same object, CID and path.
@@ -681,7 +681,8 @@ class DownloadService extends GetxService {
     _EntryOwner owner, {
     List<SegmentItemModel>? segments,
     Volume? volume,
-    List<Subtitle>? subtitles,
+    DownloadSubtitles? captions,
+    bool Function()? current,
     List<ViewPoint>? viewPoints,
     SeasonInfo? seasonInfo,
   }) async {
@@ -689,7 +690,7 @@ class DownloadService extends GetxService {
     final updates = <String, dynamic>{
       'segments': ?segments,
       'volume': ?volume,
-      'subtitles': ?subtitles,
+      'subtitles': ?captions?.local,
       'view_points': ?viewPoints,
       'season_info': ?seasonInfo,
     };
@@ -699,15 +700,17 @@ class DownloadService extends GetxService {
       await _updateBiliDownloadEntryJson(
         entry,
         updates: updates,
+        captions: captions,
+        current: current,
         onCommit: () {
           if (segments != null) entry.segments = segments;
           if (volume != null) entry.volume = volume;
-          if (subtitles != null) entry.subtitles = subtitles;
+          if (captions != null) entry.subtitles = captions.local;
           if (viewPoints != null) entry.viewPoints = viewPoints;
           if (seasonInfo != null) entry.seasonInfo = seasonInfo;
         },
       );
-      return owner.valid;
+      return owner.valid && (current?.call() ?? true);
     } on FileSystemException {
       return false;
     }
@@ -770,6 +773,9 @@ class DownloadService extends GetxService {
     if (_closing) return false;
     final owner = _owner(entry);
     if (!owner.valid) return false;
+    final revision = ++owner.playInfoRevision;
+    bool current() =>
+        !_closing && owner.valid && revision == owner.playInfoRevision;
     try {
       final pageData = entry.pageData;
       if (pageData == null) return true;
@@ -777,7 +783,7 @@ class DownloadService extends GetxService {
         bvid: entry.bvid,
         cid: pageData.cid,
       );
-      if (!owner.valid) return false;
+      if (!current()) return false;
       if (res case Success(:final response)) {
         final subtitles =
             response.subtitle?.subtitles ??
@@ -789,39 +795,27 @@ class DownloadService extends GetxService {
                     )).dataOrNull,
                   )
                 : null);
-        if (!owner.valid) return false;
-        List<Subtitle>? local;
+        if (!current()) return false;
+        DownloadSubtitles? captions;
         if (subtitles != null && subtitles.isNotEmpty) {
-          final saved = await Future.wait(
-            subtitles.map((sub) => _downloadSubtitle(owner, sub)),
+          captions = await DownloadSubtitles.fetch(
+            subtitles,
+            entry.entryDirPath,
+            current,
           );
-          if (!owner.valid || saved.contains(false)) return false;
-          local = subtitles.map((e) => e.toLocal(entry.entryDirPath)).toList();
+          if (captions == null || !current()) return false;
         }
         final points = response.viewPoints;
         return await _saveMetadata(
           owner,
-          subtitles: local,
+          captions: captions,
+          current: current,
           viewPoints: points?.isNotEmpty == true ? points : null,
         );
       }
       return false;
     } catch (error) {
       if (kDebugMode) debugPrint('Play info unavailable: ${error.runtimeType}');
-      return false;
-    }
-  }
-
-  Future<bool> _downloadSubtitle(_EntryOwner owner, Subtitle sub) async {
-    try {
-      final bytes = await SubtitleUtils.getSubtitle(sub.subtitleUrl!);
-      if (bytes == null || !owner.valid) return false;
-      return await _saveAuxiliary(
-        owner,
-        File(sub.toPath(owner.entry.entryDirPath)),
-        bytes,
-      );
-    } catch (_) {
       return false;
     }
   }
@@ -1116,15 +1110,22 @@ class DownloadService extends GetxService {
     BiliDownloadEntryInfo entry, {
     bool creating = false,
     Map<String, dynamic>? updates,
+    DownloadSubtitles? captions,
+    bool Function()? current,
     VoidCallback? beforeCommit,
     FutureOr<void> Function()? onCommit,
   }) {
     final owner = _owner(entry);
     final target = File(path.join(entry.entryDirPath, _entryFile));
     return _entryJsonLock.synchronized(() async {
-      if (!owner.valid) return;
+      bool valid() => owner.valid && (current?.call() ?? true);
+      if (!valid()) return;
+      if (captions != null) await _checkRecord(entry);
+      if (!valid()) return;
       final staging = await target.parent.createTemp('.pilidesk-entry-');
+      var committed = false;
       try {
+        if (captions != null) await captions.install(staging);
         final pending = File(path.join(staging.path, _entryFile));
         final snapshot = entry.toJson();
         if (updates != null) snapshot.addAll(updates);
@@ -1133,7 +1134,7 @@ class DownloadService extends GetxService {
         // last complete snapshot and never delete it to get around a lock.
         final deadline = Stopwatch()..start();
         var delayMillis = 10;
-        while (owner.valid) {
+        while (valid()) {
           try {
             if (creating) {
               if (target.existsSync()) {
@@ -1142,9 +1143,10 @@ class DownloadService extends GetxService {
             } else {
               await _checkRecord(entry);
             }
-            if (!owner.valid) return;
+            if (!valid()) return;
             beforeCommit?.call();
             await pending.rename(target.path);
+            committed = true;
             break;
           } on FileSystemException catch (error) {
             final code = error.osError?.errorCode;
@@ -1158,11 +1160,12 @@ class DownloadService extends GetxService {
           }
         }
       } finally {
+        if (!committed && captions != null) await captions.discard();
         await staging.tryDel(recursive: true);
       }
       // Publish the in-memory result in the same critical section as the
       // replacement. Later writers must always see the certified status.
-      if (owner.valid && onCommit != null) await onCommit();
+      if (committed && owner.valid && onCommit != null) await onCommit();
     });
   }
 

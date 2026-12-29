@@ -8,12 +8,14 @@ import 'package:PiliPlus/models/common/video/base_quality.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/models_new/video/video_detail/data.dart';
 import 'package:PiliPlus/models_new/video/video_detail/page.dart';
+import 'package:PiliPlus/models_new/video/video_play_info/subtitle.dart';
 import 'package:PiliPlus/pages/download/search/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/utils/subtitle_file_reader.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,7 +55,7 @@ class _Adapter implements HttpClientAdapter {
     Stream<Uint8List>? body,
     Future<void>? cancel,
   ) async {
-    if (req.path.endsWith('.sub')) return subtitle!(req);
+    if (req.uri.path.endsWith('.sub')) return subtitle!(req);
     if (req.uri.path.endsWith('.bin')) {
       transfers.add(req);
       await beforeMedia?.call();
@@ -1086,4 +1088,190 @@ void main() {
     expect(await service.deleteDownload(entry: a), isFalse);
     expect(record.existsSync(), isTrue);
   }, skip: !Platform.isWindows);
+
+  Map<String, dynamic> track(
+    int? id, {
+    String lan = 'zh-CN',
+    String? name = '中文简体',
+  }) => {
+    'id': id,
+    'lan': lan,
+    'lan_doc': name,
+    'subtitle_url': 'https://fixture.invalid/$id.sub?auth=opaque',
+  };
+  ResponseBody cues(String text) => ResponseBody.fromString(
+    jsonEncode({
+      'body': [
+        {'from': 0.25, 'to': 1.5, 'content': text},
+      ],
+    }),
+    200,
+  );
+  void tracks(List<Map<String, dynamic>> list, String text) {
+    adapter
+      ..playInfo = ((_) async => _json({
+        'subtitle': {'subtitles': list},
+      }))
+      ..subtitle = (_) async => cues(text);
+  }
+
+  LocalSubtitle local(BiliDownloadEntryInfo entry) =>
+      entry.subtitles!.single as LocalSubtitle;
+
+  test('subtitle refresh preserves the last readable version through a locked metadata commit', () async {
+    final a = await add(61, done: true);
+    tracks([track(12)], 'prior');
+    expect(await service.updatePlayInfo(a), isTrue);
+    final prior = local(a);
+    final file = File(prior.path);
+    final saved = await file.readAsString();
+    final record = File('${a.entryDirPath}/entry.json');
+    final metadata = await record.readAsString();
+    final held = await record.open();
+    try {
+      tracks([track(12)], 'replacement');
+      expect(await service.updatePlayInfo(a), isFalse);
+      expect(await record.readAsString(), metadata);
+      expect(local(a), same(prior));
+      expect(await file.readAsString(), saved);
+      expect(
+        await Directory('${a.entryDirPath}/subtitles')
+            .list(recursive: true)
+            .where((f) => f is File)
+            .length,
+        1,
+      );
+    } finally {
+      await held.close();
+    }
+    expect(await service.updatePlayInfo(a), isTrue);
+    final encoded = await record.readAsString();
+    expect(encoded, isNot(contains('opaque')));
+    final reloaded = BiliDownloadEntryInfo.fromJson(
+      jsonDecode(encoded),
+      a.entryDirPath,
+    );
+    final parsed = await readSubtitleFile(
+      path: local(reloaded).path,
+      fileName: PathUtils.subtitleExt,
+    );
+    expect(parsed?.id, contains('replacement'));
+  }, skip: !Platform.isWindows);
+
+  test('subtitle batch rejects invalid json or a missing companion without changing prior tracks', () async {
+    final a = await add(62, done: true);
+    tracks([track(14)], 'prior');
+    expect(await service.updatePlayInfo(a), isTrue);
+    final prior = File(local(a).path);
+    final before = await prior.readAsString();
+    tracks([track(14), track(15, lan: 'en')], 'replacement');
+    for (final invalid in [
+      '<html>not a caption</html>',
+      '{"body":[{"from":"oops","to":2}]}',
+      '{"code":-1}',
+    ]) {
+      adapter.subtitle = (req) async => req.path.contains('15.sub')
+          ? ResponseBody.fromString(invalid, 200)
+          : cues('replacement');
+      expect(await service.updatePlayInfo(a), isFalse);
+      expect(await prior.readAsString(), before);
+      expect(local(a).path, prior.path);
+    }
+    adapter.subtitle = (req) async => req.path.contains('15.sub')
+        ? ResponseBody.fromString('missing', 404)
+        : cues('replacement');
+    expect(await service.updatePlayInfo(a), isFalse);
+    expect(await prior.readAsString(), before);
+    tracks([track(14), track(15, lan: 'en')], 'fixed');
+    expect(await service.updatePlayInfo(a), isTrue);
+    expect(a.subtitles, hasLength(2));
+  });
+
+  test('subtitle identity and language must be unambiguous before requesting any sidecar', () async {
+    final a = await add(63, done: true);
+    var requests = 0;
+    for (final rows in [
+      [track(null)],
+      [track(0)],
+      [track(-7)],
+      [track(8), track(8, lan: 'en')],
+      [track(8, lan: '../en')],
+      [track(8, name: 'bad\nname')],
+    ]) {
+      tracks(rows, 'invalid');
+      adapter.subtitle = (_) async {
+        requests++;
+        return cues('invalid');
+      };
+      expect(await service.updatePlayInfo(a), isFalse);
+    }
+    expect(requests, 0);
+    expect(a.subtitles, isNull);
+    expect(Directory('${a.entryDirPath}/subtitles').existsSync(), isFalse);
+  });
+
+  test(
+    'a newer play-info refresh owns the published captions on the same entry',
+    () async {
+      final a = await add(64, done: true);
+      final seen = Completer<void>();
+      tracks([track(1)], 'old');
+      adapter.subtitle = (_) async {
+        seen.complete();
+        await adapter.delayed.future;
+        return cues('old');
+      };
+      final old = service.updatePlayInfo(a);
+      await seen.future.timeout(const Duration(seconds: 3));
+      tracks([track(1)], 'newest');
+      expect(await service.updatePlayInfo(a), isTrue);
+      adapter.release();
+      expect(await old, isFalse);
+      expect(await File(local(a).path).readAsString(), contains('newest'));
+    },
+  );
+
+  test('legacy numeric sidecars still resolve but untrusted generation names cannot select a path', () async {
+    final a = await add(65, done: true);
+    final legacy = LocalSubtitle.fromCache([track(51)], a.entryDirPath)!.single;
+    expect(legacy.path, endsWith('51.subtitle'));
+    for (final key in [
+      '../outside',
+      'c:/data',
+      r'..\..\abc',
+      'pd-123456/other',
+      'pd-a:b',
+      'pd-123456\n',
+    ]) {
+      expect(
+        LocalSubtitle.fromCache([
+          {...track(51), 'cache_generation': key},
+        ], a.entryDirPath),
+        isNull,
+      );
+    }
+  });
+
+  test('subtitle retries preserve unknown files and reuse verified bytes on identical updates', () async {
+    final a = await add(66, done: true);
+    tracks([track(7)], 'hello');
+    final blocker = File('${a.entryDirPath}/subtitles');
+    await blocker.writeAsString('not ours');
+    expect(await service.updatePlayInfo(a), isFalse);
+    expect(await blocker.readAsString(), 'not ours');
+    expect(a.subtitles, isNull);
+    await blocker.delete();
+    expect(await service.updatePlayInfo(a), isTrue);
+    final first = File(local(a).path);
+    final known = await first.readAsBytes();
+    expect(await service.updatePlayInfo(a), isTrue);
+    expect(local(a).path, first.path);
+    expect(await first.parent.list().length, 1);
+    await first.writeAsString('unrecognized');
+    expect(await service.updatePlayInfo(a), isFalse);
+    expect(await first.readAsString(), 'unrecognized');
+    await first.delete();
+    expect(await service.updatePlayInfo(a), isTrue);
+    expect(await first.readAsBytes(), known);
+  });
 }

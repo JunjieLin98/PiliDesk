@@ -9,20 +9,31 @@ class Subtitle implements Comparable<Subtitle> {
   int? type;
   bool isAi = false;
 
-  String toPath(String entryDirPath) => path.join(
-    entryDirPath,
-    PathUtils.subtitleDir,
-    '$id${PathUtils.subtitleExt}',
-  );
+  String toPath(String entryDirPath, {String? generation}) {
+    if (id == null ||
+        id! <= 0 ||
+        (generation != null &&
+            !RegExp(r'^[a-f0-9]{64}$').hasMatch(generation))) {
+      throw const FormatException('Invalid subtitle identity');
+    }
+    final suffix = generation == null ? '' : '.$generation';
+    return path.join(
+      entryDirPath,
+      PathUtils.subtitleDir,
+      '$id$suffix${PathUtils.subtitleExt}',
+    );
+  }
 
-  LocalSubtitle toLocal(String entryDirPath) => LocalSubtitle(
-    id: id,
-    lan: lan,
-    lanDoc: lanDoc,
-    type: type,
-    isAi: isAi,
-    entryDirPath: entryDirPath,
-  );
+  LocalSubtitle toLocal(String entryDirPath, {String? generation}) =>
+      LocalSubtitle(
+        generation: generation,
+        id: id,
+        lan: lan,
+        lanDoc: lanDoc,
+        type: type,
+        isAi: isAi,
+        entryDirPath: entryDirPath,
+      );
 
   Subtitle({
     required this.id,
@@ -61,8 +72,17 @@ class Subtitle implements Comparable<Subtitle> {
 
 class LocalSubtitle extends Subtitle {
   late final String path;
+  // Only the local cache writes this field. Remote URLs and file names are
+  // never persisted. Existing numeric-only caches remain readable.
+  final String? generation;
+  @override
+  Map<String, dynamic> toJson() => {
+    ...super.toJson(),
+    'cache_generation': ?generation,
+  };
 
   LocalSubtitle({
+    this.generation,
     required super.id,
     required super.lan,
     required super.lanDoc,
@@ -70,15 +90,16 @@ class LocalSubtitle extends Subtitle {
     required super.isAi,
     required String entryDirPath,
   }) {
-    path = toPath(entryDirPath);
+    path = toPath(entryDirPath, generation: generation);
   }
 
   LocalSubtitle._fromLocal(Map<String, dynamic> json, String entryDirPath)
-    : super(id: json["id"], lan: json["lan"]) {
+    : generation = json["cache_generation"] as String?,
+      super(id: json["id"], lan: json["lan"]) {
     type = json["type"];
     isAi = type == 1;
     lanDoc = json["lan_doc"];
-    path = toPath(entryDirPath);
+    path = toPath(entryDirPath, generation: generation);
   }
 
   static List<LocalSubtitle>? fromCache(
