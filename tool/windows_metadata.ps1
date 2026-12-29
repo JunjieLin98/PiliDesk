@@ -35,6 +35,12 @@ if ($env:GITHUB_REF_TYPE -eq 'tag') {
 $changes = @(git -C $root status --porcelain=v1 --untracked-files=normal)
 if ($LASTEXITCODE) { throw 'Unable to verify Git working tree' }
 if ($Tag) {
+    $candidate = Get-Content -LiteralPath "$root/tool/windows_native_candidate.json" -Raw | ConvertFrom-Json -AsHashtable
+    if (!$candidate.ContainsKey('approved_to_ship') -or
+        $candidate['approved_to_ship'] -isnot [bool] -or
+        !$candidate['approved_to_ship']) {
+        throw 'Tagged packages require approved_to_ship=true after native distribution and release acceptance.'
+    }
     if ($Tag -cne "v$name" -or (git -C $root rev-parse --verify "refs/tags/$Tag^{commit}") -cne $commit) {
         throw 'The requested tag must match windows/version.txt and point to HEAD.'
     }

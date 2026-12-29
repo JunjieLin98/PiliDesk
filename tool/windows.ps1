@@ -1,7 +1,7 @@
 # Requires PowerShell 7. Run in a new pwsh process. Nothing is installed globally.
 [CmdletBinding()]
 param(
-    [ValidateSet('Setup', 'NuGet', 'Doctor', 'Analyze', 'Test', 'Build', 'Check', 'Widgets', 'Preview', 'Compare', 'Prepare', 'Package')]
+    [ValidateSet('Setup', 'NuGet', 'Doctor', 'Analyze', 'AnalyzeGate', 'Test', 'Build', 'Check', 'Widgets', 'Preview', 'Compare', 'Prepare', 'Package')]
     [string] $Task = 'Test',
     [string] $Tag = ''
 )
@@ -15,6 +15,11 @@ if ($Task -in 'Check', 'Build', 'Package', 'Prepare') {
         if ($LASTEXITCODE) { throw 'Windows path regression failed' }
         & python -B ./test/windows/package_typography.py
         if ($LASTEXITCODE) { throw 'Windows font regression failed' }
+        & python -B ./test/windows/release_workflow_gate.py
+        if ($LASTEXITCODE) { throw 'Windows workflow scope regression failed' }
+        & python -B ./test/windows/analysis_gate_test.py
+        if ($LASTEXITCODE) { throw 'Windows analyzer gate regression failed' }
+        & ./test/windows/release_gate_test.ps1
         return
     }
 }
@@ -133,6 +138,15 @@ switch ($Task) {
         }
     }
     'Analyze' { Invoke-PiliCommand $flutter analyze --no-pub }
+    'AnalyzeGate' {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $analysis = & $flutter analyze --no-pub 2>&1
+        $analyzerExit = $LASTEXITCODE
+        $analysis | Write-Host
+        $log = Join-Path $local 'analyzer-gate.log'
+        $analysis | Set-Content -LiteralPath $log -Encoding utf8
+        Invoke-PiliCommand python -B ./tool/windows_analysis_gate.py $log ./test/windows/analyzer_baseline.json --exit-code $analyzerExit
+    }
     'Test' { Invoke-PiliCommand $flutter test --no-pub }
     { $_ -in 'Build', 'Package', 'Prepare' } {
         $metadata = Join-Path $local 'release.json'

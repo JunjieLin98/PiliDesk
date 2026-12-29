@@ -91,6 +91,10 @@ jobs:
         run: ./tool/windows.ps1 Setup
       - name: Run the test suite
         run: ./tool/windows.ps1 Test
+      - name: Reject new analyzer diagnostics
+        run: ./tool/windows.ps1 AnalyzeGate
+      - name: Run native presentation assertions
+        run: ./tool/windows_native_test.ps1
       - name: Build and verify the x64 bundle, installer and archive
         env:
           PILIDESK_TAG: ${{ inputs.tag }}

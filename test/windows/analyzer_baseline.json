@@ -1,0 +1,392 @@
+[
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/chat_list_view.dart",
+    "rule": "cascade_invocations",
+    "message": "Unnecessary duplication of receiver. Try using a cascade to avoid the duplication"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/chat_list_view.dart",
+    "rule": "cascade_invocations",
+    "message": "Unnecessary duplication of receiver. Try using a cascade to avoid the duplication"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/chat_list_view.dart",
+    "rule": "cascade_invocations",
+    "message": "Unnecessary duplication of receiver. Try using a cascade to avoid the duplication"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/chat_list_view.dart",
+    "rule": "cascade_invocations",
+    "message": "Unnecessary duplication of receiver. Try using a cascade to avoid the duplication"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/chat_list_view.dart",
+    "rule": "cascade_invocations",
+    "message": "Unnecessary duplication of receiver. Try using a cascade to avoid the duplication"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/list_tile.dart",
+    "rule": "cascade_invocations",
+    "message": "Unnecessary duplication of receiver. Try using a cascade to avoid the duplication"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/list_tile.dart",
+    "rule": "deprecated_member_use",
+    "message": "'alpha' is deprecated and shouldn't be used. Use (*.a * 255.0).round().clamp(0, 255). Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/list_tile.dart",
+    "rule": "deprecated_member_use",
+    "message": "'alpha' is deprecated and shouldn't be used. Use (*.a * 255.0).round().clamp(0, 255). Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/cupertino/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/cupertino/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/cupertino/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/cupertino/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "constant_identifier_names",
+    "message": "The constant name 'NEWLINE_CODE_UNIT' isn't a lowerCamelCase identifier. Try changing the name to follow the lowerCamelCase style"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'alpha' is deprecated and shouldn't be used. Use (*.a * 255.0).round().clamp(0, 255). Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'alpha' is deprecated and shouldn't be used. Use (*.a * 255.0).round().clamp(0, 255). Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'canCopy' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'canCut' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'canPaste' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'canPaste' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'handleCopy' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'handleCut' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'handlePaste' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'of' is deprecated and shouldn't be used. Use TickerMode.valuesOf to get both enabled and forceFrames. This feature was deprecated after v3.35.0-0.0.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'ToolbarOptions.new' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'ToolbarOptions.new' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'ToolbarOptions.new' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'ToolbarOptions' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'ToolbarOptions' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'ToolbarOptions' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'ToolbarOptions' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'ToolbarOptions' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'ToolbarOptions' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable_text.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/editable.dart",
+    "rule": "deprecated_member_use",
+    "message": "'isFocusable' is deprecated and shouldn't be used. Setting isFocused automatically set this to true. This feature was deprecated after v3.36.0-0.0.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_field.dart",
+    "rule": "unintended_html_in_doc_comment",
+    "message": "Angle brackets will be interpreted as HTML. Try using backticks around the content with angle brackets, or try replacing `<` with `&lt;` and `>` with `&gt;`"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text_field/text_selection.dart",
+    "rule": "deprecated_member_use",
+    "message": "'buildToolbar' is deprecated and shouldn't be used. Use `contextMenuBuilder` instead. This feature was deprecated after v3.3.0-0.5.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/text/text.dart",
+    "rule": "deprecated_member_use",
+    "message": "'textScaleFactor' is deprecated and shouldn't be used. Use textScaler instead. Use of textScaleFactor was deprecated in preparation for the upcoming nonlinear text scaling support. This feature was deprecated after v3.12.0-2.0.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/common/widgets/flutter/vertical_slider.dart",
+    "rule": "deprecated_member_use",
+    "message": "'isFocusable' is deprecated and shouldn't be used. Setting isFocused automatically set this to true. This feature was deprecated after v3.36.0-0.0.pre. Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/pages/dynamics/widgets/vote_decoration.dart",
+    "rule": "deprecated_member_use",
+    "message": "'alpha' is deprecated and shouldn't be used. Use (*.a * 255.0).round().clamp(0, 255). Try replacing the use of the deprecated member with the replacement"
+  },
+  {
+    "severity": "info",
+    "path": "lib/pages/login/controller.dart",
+    "rule": "unnecessary_nullable_for_final_variable_declarations",
+    "message": "Type could be non-nullable. Try changing the type to be non-nullable"
+  },
+  {
+    "severity": "info",
+    "path": "lib/pages/login/geetest/geetest_webview_dialog.dart",
+    "rule": "empty_catches",
+    "message": "Empty catch block. Try adding statements to the block, adding a comment to the block, or removing the 'catch' clause"
+  },
+  {
+    "severity": "info",
+    "path": "lib/pages/login/geetest/geetest_webview_dialog.dart",
+    "rule": "empty_catches",
+    "message": "Empty catch block. Try adding statements to the block, adding a comment to the block, or removing the 'catch' clause"
+  },
+  {
+    "severity": "warning",
+    "path": "lib/pages/login/controller.dart",
+    "rule": "unused_catch_stack",
+    "message": "The stack trace variable 's' isn't used and can be removed. Try removing the stack trace variable, or using it"
+  },
+  {
+    "severity": "warning",
+    "path": "lib/pages/login/controller.dart",
+    "rule": "unused_catch_stack",
+    "message": "The stack trace variable 's' isn't used and can be removed. Try removing the stack trace variable, or using it"
+  },
+  {
+    "severity": "warning",
+    "path": "lib/pages/login/geetest/geetest_webview_dialog.dart",
+    "rule": "unused_local_variable",
+    "message": "The value of the local variable 'href' isn't used. Try removing the variable or using it"
+  }
+]

@@ -1,0 +1,40 @@
+name: PiliDesk Windows checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**/*.md', '.github/upstream-workflows/**']
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md', '.github/upstream-workflows/**']
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: pilidesk-windows-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source and release gates
+        run: ./tool/windows.ps1 Check
+      - name: Bootstrap pinned SDK and locked dependencies
+        run: ./tool/windows.ps1 Setup
+      - name: Run Dart regression suite
+        run: ./tool/windows.ps1 Test
+      - name: Reject new analyzer diagnostics
+        run: ./tool/windows.ps1 AnalyzeGate
+      - name: Run native presentation assertions
+        run: ./tool/windows_native_test.ps1
