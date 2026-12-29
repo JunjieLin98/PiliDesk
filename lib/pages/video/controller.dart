@@ -143,6 +143,10 @@ class VideoDetailController extends GetxController
   bool get ownsPlayback => !isClosed && _session.active;
   bool get isQuerying => ownsPlayback && _session.querying;
   bool get sourceReady => ownsPlayback && plPlayerController.sourceReady;
+  @override
+  bool get blockPlaybackActive => sourceReady;
+  @override
+  Object? get blockPlaybackIdentity => ownsPlayback ? _session.source : null;
 
   Object selectEpisode() => _session.select();
   bool canSelect(Object token) => !isClosed && _session.selected(token);

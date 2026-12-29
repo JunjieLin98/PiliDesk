@@ -357,24 +357,37 @@ class _PostPanelState extends State<PostPanel>
   }
 
   Future<void> _onPost() async {
+    final bvid = videoDetailController.bvid;
+    final cid = videoDetailController.cid.value;
+    final epoch = videoDetailController.blockDataEpoch;
+    final panelRoute = ModalRoute.of(context);
     Get.back();
     final res = await SponsorBlock.postSkipSegments(
-      bvid: videoDetailController.bvid,
-      cid: videoDetailController.cid.value,
+      bvid: bvid,
+      cid: cid,
       videoDuration: videoDuration,
       segments: list,
     );
 
+    if (videoDetailController.isClosed ||
+        videoDetailController.blockDataEpoch != epoch ||
+        videoDetailController.bvid != bvid ||
+        videoDetailController.cid.value != cid) {
+      return;
+    }
+
     if (res case Success(:final response)) {
-      Get.back();
-      SmartDialog.showToast('提交成功');
-      list.clear();
+      if (mounted && panelRoute?.isCurrent == true) {
+        Navigator.of(context).pop();
+        SmartDialog.showToast('提交成功');
+        list.clear();
+      }
       videoDetailController.handleSBData(response);
       if (videoDetailController.blockListener == null) {
         videoDetailController.initSkip();
       }
-    } else {
-      SmartDialog.showToast('提交失败: $res');
+    } else if (mounted && panelRoute?.isCurrent == true) {
+      SmartDialog.showToast('提交失败，请重试');
     }
   }
 
