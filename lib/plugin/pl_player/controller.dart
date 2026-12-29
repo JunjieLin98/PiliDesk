@@ -120,6 +120,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   int _playerCount = 0;
 
   late double lastPlaybackSpeed = 1.0;
+  PlaybackSource? _rateIntentSource;
+  double? _rateIntent;
+  PlaybackSource? _longPressOwner;
   final RxDouble _playbackSpeed = Pref.playSpeedDefault.obs;
   late final RxDouble _longPressSpeed = Pref.longPressSpeedDefault.obs;
 
@@ -298,6 +301,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void enterDesktopPip() {
+    final player = _videoPlayerController;
+    // Do not change window flags/bounds before the playback handle is ready.
+    if (player == null || !sourceReady) return;
     final window = WindowController.instance.window;
     if (window == null) return;
 
@@ -314,7 +320,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     const minShortSide = 160.0;
     final nativeapi.Size size;
     final nativeapi.Size minimumSize;
-    final state = videoPlayerController!.state;
+    final state = player.state;
     int width = state.width;
     int height = state.height;
     if (width == 0) width = this.width ?? 16;
@@ -779,6 +785,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         longPressStatus.value = false;
         _playbackSpeed.value = lastPlaybackSpeed;
       }
+      _longPressOwner = null;
       isSeeking.value = false;
       await _createVideoController(source, dataSource, seekTo, volume, rotate);
       if (!source.active) return;
@@ -837,7 +844,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         setting.put(SettingBoxKey.superResolutionType, type.index);
       }
     }
-    pp ??= _videoPlayerController!;
+    pp ??= _videoPlayerController;
+    if (pp == null) return;
     switch (type) {
       case SuperResolutionType.disable:
         return pp.command(const ['change-list', 'glsl-shaders', 'clr', '']);
@@ -1011,8 +1019,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   // 开始播放
   Future<void> _initializePlayer(PlaybackSource source, Player player) async {
     final speed = isLive ? 1.0 : playbackSpeed;
+    _rateIntentSource = source;
+    _rateIntent = speed;
     if (player.state.rate != speed) {
-      await setPlaybackSpeed(speed);
+      // Initialization already owns the serialized source action. Calling the
+      // public queueing method here would wait on itself.
+      await _applyPlaybackSpeed(source, player, speed);
       if (!source.active) return;
     }
     _initVideoFit();
@@ -1047,7 +1059,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       playerStatus,
       isBuffering.value,
       isLive,
-      position: position ?? _videoPlayerController!.state.position,
+      position:
+          position ?? _videoPlayerController?.state.position ?? Duration.zero,
       speed: playbackSpeed,
       debugLabel: debugLabel,
     );
@@ -1259,13 +1272,58 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 设置倍速
   Future<void> setPlaybackSpeed(double speed) async {
-    lastPlaybackSpeed = playbackSpeed;
-
-    if (speed == _videoPlayerController?.state.rate) return;
-
     final source = _playback.source;
-    await _videoPlayerController?.setRate(speed);
-    if (source == null || !source.active) return;
+    final player = _videoPlayerController;
+    if (!speed.isFinite ||
+        speed <= 0 ||
+        source == null ||
+        player == null ||
+        !sourceReady ||
+        !source.active) {
+      return;
+    }
+    // An explicit rate selection supersedes a temporary held-key rate.
+    if (longPressStatus.value) {
+      longPressStatus.value = false;
+      _longPressOwner = null;
+    }
+    lastPlaybackSpeed = playbackSpeed;
+    await _queuePlaybackSpeed(source, player, speed);
+  }
+
+  Future<void> _queuePlaybackSpeed(
+    PlaybackSource source,
+    Player player,
+    double speed,
+  ) {
+    _rateIntentSource = source;
+    _rateIntent = speed;
+    return source.run(() async {
+      try {
+        await _applyPlaybackSpeed(source, player, speed);
+      } catch (_) {
+        if (source.active &&
+            identical(_rateIntentSource, source) &&
+            _rateIntent == speed) {
+          _rateIntent = playbackSpeed;
+        }
+        rethrow;
+      }
+    });
+  }
+
+  Future<void> _applyPlaybackSpeed(
+    PlaybackSource source,
+    Player player,
+    double speed,
+  ) async {
+    if (!source.active || !identical(player, _videoPlayerController)) return;
+    // Check the actual native rate inside the serialized queue, after all
+    // previous rate commands have settled, not at submission time.
+    if (player.state.rate != speed) {
+      await player.setRate(speed);
+      if (!source.active || !identical(player, _videoPlayerController)) return;
+    }
     if (!isLive) _playbackSpeed.value = speed;
     _updatePlaybackState();
     if (danmakuController != null) {
@@ -1418,24 +1476,45 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 设置长按倍速状态 live模式下禁用
   Future<void> setLongPressStatus(bool val) async {
-    if (val && (isLive || controlsLock.value)) {
-      return;
-    }
-    if (longPressStatus.value == val) {
-      return;
-    }
+    if (val && (isLive || controlsLock.value)) return;
+    if (longPressStatus.value == val) return;
+    final source = _playback.source;
+    final player = _videoPlayerController;
     if (val) {
-      if (playerStatus.isPlaying) {
-        longPressStatus.value = val;
-        HapticFeedback.lightImpact();
-        await setPlaybackSpeed(
-          enableAutoLongPressSpeed ? playbackSpeed * 2 : longPressSpeed,
-        );
+      if (!playerStatus.isPlaying ||
+          source == null ||
+          player == null ||
+          !sourceReady ||
+          !source.active) {
+        return;
       }
+      final requested = identical(_rateIntentSource, source)
+          ? _rateIntent ?? playbackSpeed
+          : playbackSpeed;
+      final speed = enableAutoLongPressSpeed ? requested * 2 : longPressSpeed;
+      if (!speed.isFinite || speed <= 0) return;
+      lastPlaybackSpeed = requested;
+      _longPressOwner = source;
+      longPressStatus.value = true;
+      HapticFeedback.lightImpact();
+      await _queuePlaybackSpeed(source, player, speed);
     } else {
-      // if (kDebugMode) debugPrint('$playbackSpeed');
-      longPressStatus.value = val;
-      if (!isLive) await setPlaybackSpeed(lastPlaybackSpeed);
+      final owner = _longPressOwner;
+      _longPressOwner = null;
+      longPressStatus.value = false;
+      if (isLive) return;
+      if (owner != null &&
+          owner.active &&
+          identical(owner, source) &&
+          player != null) {
+        // Release must restore the captured baseline even if the press is
+        // still pending, or the controls were locked while it was held.
+        await _queuePlaybackSpeed(owner, player, lastPlaybackSpeed);
+      } else {
+        // A new source may be queued behind the old rate command. Keep its
+        // initialization baseline normal without issuing a stale native call.
+        _playbackSpeed.value = lastPlaybackSpeed;
+      }
     }
   }
 
