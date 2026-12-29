@@ -40,7 +40,10 @@ abstract final class SponsorBlock {
       409 => '重复提交',
       429 => '提交太快（触发速率控制）',
       500 => '服务器无法获取信息',
-      -1 => res.data['message'].toString(), // DioException
+      -1 => switch (res.data) {
+        {'message': final String message} => message,
+        _ => '请求失败',
+      },
       _ => res.statusMessage ?? res.statusCode.toString(),
     };
     if (res.statusCode != null && res.statusCode != -1) {
@@ -53,27 +56,90 @@ abstract final class SponsorBlock {
     return Error(statusMessage, code: res.statusCode);
   }
 
-  static String _api(String api) => '$_blockServer/api/$api';
+  static String? _api(String api) {
+    final Uri? server;
+    try {
+      server = Uri.tryParse(_blockServer.trim());
+    } catch (_) {
+      return null;
+    }
+    if (server == null ||
+        !const {'http', 'https'}.contains(server.scheme) ||
+        !server.hasAuthority ||
+        server.host.isEmpty ||
+        server.userInfo.isNotEmpty ||
+        server.hasQuery ||
+        server.hasFragment) {
+      return null;
+    }
+    return '${server.toString().replaceFirst(RegExp(r'/+$'), '')}/api/$api';
+  }
+
+  static Response _invalidServer() => Response(
+    requestOptions: RequestOptions(),
+    statusCode: -1,
+    data: const {'message': '无效的空降助手服务器地址'},
+  );
 
   static Future<Response> _get(
     String api, {
     Map<String, dynamic>? queryParameters,
-  }) => Request().get(
-    _api(api),
-    queryParameters: queryParameters,
-    options: _options,
-  );
+  }) async {
+    final url = _api(api);
+    if (url == null) return _invalidServer();
+    return Request().get(
+      url,
+      queryParameters: queryParameters,
+      options: _options,
+    );
+  }
 
   static Future<Response> _post(
     String api, {
     Object? data,
     Map<String, dynamic>? queryParameters,
-  }) => Request().post(
-    _api(api),
-    data: data,
-    queryParameters: queryParameters,
-    options: _options,
-  );
+  }) async {
+    final url = _api(api);
+    if (url == null) return _invalidServer();
+    return Request().post(
+      url,
+      data: data,
+      queryParameters: queryParameters,
+      options: _options,
+    );
+  }
+
+  static const _invalidPayload = Error('意料之外的响应', code: 200);
+
+  static LoadingState<List<SegmentItemModel>> _segments(Response res) {
+    if (res.statusCode != 200) return _getErrMsg(res);
+    if (res.data case final List list) {
+      try {
+        return Success(
+          list.map((item) {
+            if (item is! Map<String, dynamic>) throw const FormatException();
+            final time = item['segment'];
+            final duration = item['videoDuration'];
+            if (duration != null &&
+                (duration is! num || !duration.isFinite || duration < 0)) {
+              throw const FormatException();
+            }
+            if (time is! List ||
+                time.length != 2 ||
+                time.any((value) => value is! num || !value.isFinite) ||
+                (time[0] as num) < 0 ||
+                (time[1] as num) < (time[0] as num)) {
+              throw const FormatException();
+            }
+            return SegmentItemModel.fromJson(item);
+          }).toList(),
+        );
+      } catch (_) {
+        return _invalidPayload;
+      }
+    }
+    return _invalidPayload;
+  }
 
   static Future<LoadingState<List<SegmentItemModel>>> getSkipSegments({
     required String bvid,
@@ -84,12 +150,7 @@ abstract final class SponsorBlock {
       queryParameters: {'videoID': bvid, 'cid': cid},
     );
 
-    if (res.statusCode == 200) {
-      if (res.data case final List list) {
-        return Success(list.map((i) => SegmentItemModel.fromJson(i)).toList());
-      }
-    }
-    return _getErrMsg(res);
+    return _segments(res);
   }
 
   static Future<LoadingState<void>> voteOnSponsorTime({
@@ -138,7 +199,16 @@ abstract final class SponsorBlock {
       },
     );
     if (res.statusCode == 200) {
-      return Success(UserInfo.fromJson(res.data));
+      if (res.data case final Map<String, dynamic> data) {
+        final minutes = data['minutesSaved'];
+        if (minutes is num &&
+            minutes.isFinite &&
+            data['viewCount'] is int &&
+            data['segmentCount'] is int) {
+          return Success(UserInfo.fromJson(data));
+        }
+      }
+      return _invalidPayload;
     }
     return _getErrMsg(res);
   }
@@ -171,12 +241,7 @@ abstract final class SponsorBlock {
       },
     );
 
-    if (res.statusCode == 200) {
-      if (res.data case final List list) {
-        return Success(list.map((i) => SegmentItemModel.fromJson(i)).toList());
-      }
-    }
-    return _getErrMsg(res);
+    return _segments(res);
   }
 
   /// {

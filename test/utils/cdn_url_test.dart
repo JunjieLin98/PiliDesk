@@ -75,4 +75,28 @@ void main() {
     expect(VideoUtils.getCdnUrl([cosov, lookalike, akamai]), akamai);
     expect(VideoUtils.getCdnUrl([cosov, lookalike]), cosov);
   });
+  test('HTTP mirror rewrite selects an HTTPS endpoint on port 443', () {
+    final input = cosov.replaceFirst('https:', 'http:');
+    final url = Uri.parse(
+      VideoUtils.getCdnUrl([input], defaultCDNService: CDNService.ali),
+    );
+    expect(url.scheme, 'https');
+    expect(url.port, 443);
+    expect(url.host, CDNService.ali.host);
+    expect(url.query, Uri.parse(input).query);
+  });
+
+  test('HTTP mcdn fallback rewrite selects HTTPS, but base is byte-preserved', () {
+    const input =
+        'http://upos-sz-mirrorcoso1.bilivideo.com/upgcxcode/01/video.m4s?os=mcdn&upsig=fixture';
+    final url = Uri.parse(
+      VideoUtils.getCdnUrl([input], defaultCDNService: CDNService.ali),
+    );
+    expect(url.scheme, 'https');
+    expect(url.port, 443);
+    expect(
+      VideoUtils.getCdnUrl([input], defaultCDNService: CDNService.baseUrl),
+      input,
+    );
+  });
 }
