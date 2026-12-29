@@ -79,6 +79,10 @@ jobs:
           }
           python -B ./tool/windows_r5.py --archive $archive
           if ($LASTEXITCODE) { throw 'R5 archive or material validation failed' }
+      - name: Verify encrypted qualification capability before native build
+        env:
+          PILIDESK_REVIEW_CERT: ${{ inputs.qualification_recipient }}
+        run: ./tool/windows_qualification.ps1 -RecipientBase64 "$env:PILIDESK_REVIEW_CERT" -Preflight
       - name: Verify source and installer identity
         run: ./tool/windows.ps1 Check
       - name: Verify the pinned Microsoft NuGet CLI
