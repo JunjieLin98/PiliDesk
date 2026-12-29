@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show TlsException;
 
 import 'package:PiliPlus/http/constants.dart';
 import 'package:PiliPlus/utils/accounts/account.dart';
@@ -13,6 +14,7 @@ class RetryInterceptor extends Interceptor {
 
   static const _manualRedirects = '_piliFollowRedirects';
   static const _redirectCodes = {301, 302, 303, 307, 308};
+  static const _safeRetryMethods = {'GET', 'HEAD', 'OPTIONS'};
   // Cross-origin redirects may need range playback and ordinary negotiation,
   // but must not inherit caller credentials, identity headers or referer URLs.
   static const _publicRedirectHeaders = {
@@ -66,30 +68,83 @@ class RetryInterceptor extends Interceptor {
       }
       return handler.next(err);
     }
-    // Stream failures belong to the download manager. A redirect is not a
-    // failed transfer, however, and is handled above for both response types.
-    if (options.responseType == ResponseType.stream) {
+    // A redirect is handled above, but automatic transport retry is only
+    // appropriate for bodyless, safe reads. An ambiguous POST failure may
+    // already have applied its side effect at the server.
+    if (options.responseType == ResponseType.stream ||
+        options.data != null ||
+        !_safeRetryMethods.contains(options.method.toUpperCase()) ||
+        options.cancelToken?.isCancelled == true ||
+        err.error is TransportConnectionException ||
+        err.error is TlsException ||
+        err.error is FormatException ||
+        err.error is StateError) {
       return handler.next(err);
     }
+    final rawCount = options.extra['_rt'];
+    final count = rawCount is int && rawCount >= 0 ? rawCount : 0;
     switch (err.type) {
       case DioExceptionType.connectionError:
       case DioExceptionType.connectionTimeout:
       case DioExceptionType.sendTimeout:
       case DioExceptionType.unknown:
-        if ((options.extra['_rt'] ??= 0) < _count &&
-            err.error is! TransportConnectionException) {
-          Timer(
-            Duration(milliseconds: ++options.extra['_rt'] * _delay),
-            () => _client
-                .fetch(options)
-                .then(handler.resolve)
-                .onError<DioException>((error, _) => handler.reject(error)),
-          );
-        } else {
-          handler.next(err);
+        if (count < _count) {
+          unawaited(_retry(err, handler, count + 1));
+          return;
         }
       default:
-        handler.next(err);
+        break;
+    }
+    handler.next(err);
+  }
+
+  Future<bool> _waitForRetry(Duration delay, CancelToken? token) {
+    if (token?.isCancelled == true) return Future.value(false);
+    final completion = Completer<bool>();
+    final timer = Timer(delay, () => completion.complete(true));
+    token?.whenCancel.then((_) {
+      if (!completion.isCompleted) {
+        timer.cancel();
+        completion.complete(false);
+      }
+    });
+    return completion.future;
+  }
+
+  Future<void> _retry(
+    DioException error,
+    ErrorInterceptorHandler handler,
+    int nextCount,
+  ) async {
+    final options = error.requestOptions;
+    final token = options.cancelToken;
+    try {
+      final elapsed = await _waitForRetry(
+        Duration(milliseconds: nextCount * _delay),
+        token,
+      );
+      if (!elapsed || token?.isCancelled == true) {
+        handler.reject(
+          DioException.requestCancelled(
+            requestOptions: options,
+            reason: token?.cancelError?.error,
+          ),
+        );
+        return;
+      }
+      options.extra['_rt'] = nextCount;
+      final result = await _client.fetch<dynamic>(options);
+      handler.resolve(result);
+    } on DioException catch (failure) {
+      handler.reject(failure);
+    } catch (failure, stack) {
+      handler.reject(
+        DioException(
+          requestOptions: options,
+          error: failure,
+          stackTrace: stack,
+        ),
+      );
     }
   }
 
