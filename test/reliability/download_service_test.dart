@@ -441,7 +441,14 @@ void main() {
     'combined progress follows audio after video and persists both counts',
     () async {
       await finish(media.video, [1, 2, 3, 4]);
-      await _until(() => entry.status == DownloadStatus.audioDownloading);
+      // The transport may subscribe before the audio headers and resume
+      // receipt have been validated by the manager. Until then, an
+      // indeterminate indicator is intentional, even after video EOF.
+      await _until(
+        () =>
+            entry.status == DownloadStatus.audioDownloading &&
+            entry.audioTotalBytes == 3,
+      );
       expect(indicator(), closeTo(4 / 7, .0001));
       media.audio.add(Uint8List.fromList([5, 6]));
       await _until(() => entry.toJson()['audio_downloaded_bytes'] == 2);

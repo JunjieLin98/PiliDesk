@@ -39,6 +39,21 @@ LoginAccount _account() => LoginAccount(
   buvid: 'fixture-device',
 );
 
+class _PersistenceFailure extends LoginAccount {
+  _PersistenceFailure()
+    : super(
+        cookieJar: BiliCookieJar.fromJson({
+          'DedeUserID': '246',
+          'bili_jct': 'fixture-csrf',
+          'SESSDATA': 'fixture-session',
+        }),
+        buvid: 'fixture-device',
+      );
+
+  @override
+  Future<void> onChange() async => throw StateError('fixture-private-data');
+}
+
 ResponseBody _ok() => ResponseBody.fromString('ok', 200);
 
 Dio _dio(_Adapter adapter, {int retries = 2}) {
@@ -439,6 +454,208 @@ void main() {
         expect(received.headers.value('authorization'), isNull);
         expect(received.headers.value('x-bili-mid'), isNull);
       }, _LoopbackOverrides());
+    },
+  );
+  test('malformed response cookie does not reject valid HTTP or lose sibling cookie', () async {
+    final account = _account();
+    final adapter = _Adapter(
+      (_, _) => ResponseBody.fromString(
+        'ok',
+        200,
+        headers: {
+          'set-cookie': ['not-a-cookie', 'fixture_good=ok; Path=/; Secure'],
+        },
+      ),
+    );
+    final dio = _dio(adapter);
+    addTearDown(() => dio.close(force: true));
+    final result = await dio.get<String>(
+      '/test',
+      options: Options(extra: {'account': account}),
+    );
+    expect(result.data, 'ok');
+    final cookies = await account.cookieJar.loadForRequest(
+      Uri.parse('https://api.bilibili.com/'),
+    );
+    expect(cookies.where((c) => c.name == 'fixture_good').single.value, 'ok');
+  });
+
+  test(
+    'malformed redirect cookie cannot prevent next hop carrying valid sibling',
+    () async {
+      final account = _account();
+      final adapter = _Adapter(
+        (n, _) => n == 1
+            ? ResponseBody.fromString(
+                '',
+                302,
+                headers: {
+                  'location': ['/next'],
+                  'set-cookie': [
+                    'not-a-cookie',
+                    'fixture_good=ok; Path=/; Secure',
+                  ],
+                },
+              )
+            : _ok(),
+      );
+      final dio = _dio(adapter);
+      addTearDown(() => dio.close(force: true));
+      final result = await dio.get<String>(
+        '/test',
+        options: Options(extra: {'account': account}),
+      );
+      expect(result.data, 'ok');
+      expect(adapter.seen, hasLength(2));
+      expect(adapter.seen.last.headers['cookie'], contains('fixture_good=ok'));
+    },
+  );
+
+  test(
+    'coalesced Set-Cookie preserves RFC Expires comma and independent token',
+    () async {
+      final account = _account();
+      final adapter = _Adapter(
+        (_, _) => ResponseBody.fromString(
+          'ok',
+          200,
+          headers: {
+            'set-cookie': [
+              'expiry_fixture=first; Expires=Wed, 21 Oct 2037 07:28:00 GMT, sibling_fixture=second; Path=/; Secure',
+            ],
+          },
+        ),
+      );
+      final dio = _dio(adapter);
+      addTearDown(() => dio.close(force: true));
+      await dio.get<String>(
+        '/test',
+        options: Options(extra: {'account': account}),
+      );
+      final cookies = await account.cookieJar.loadForRequest(
+        Uri.parse('https://api.bilibili.com/'),
+      );
+      expect(
+        cookies.where((c) => c.name == 'expiry_fixture').single.value,
+        'first',
+      );
+      expect(
+        cookies.where((c) => c.name == 'sibling_fixture').single.value,
+        'second',
+      );
+    },
+  );
+  test(
+    'quoted malformed values cannot create fabricated sibling cookies',
+    () async {
+      final account = _account();
+      final adapter = _Adapter(
+        (_, _) => ResponseBody.fromString(
+          'ok',
+          200,
+          headers: {
+            'set-cookie': [
+              'quoted_fixture="alpha, embedded_fixture=bad"; Path=/, real_fixture=ok; Path=/',
+            ],
+          },
+        ),
+      );
+      final dio = _dio(adapter);
+      addTearDown(() => dio.close(force: true));
+      await dio.get<String>(
+        '/test',
+        options: Options(extra: {'account': account}),
+      );
+      final cookies = await account.cookieJar.loadForRequest(
+        Uri.parse('https://api.bilibili.com/'),
+      );
+      expect(cookies.where((c) => c.name == 'embedded_fixture'), isEmpty);
+      expect(cookies.where((c) => c.name == 'real_fixture').single.value, 'ok');
+    },
+  );
+
+  test('unexpected cookie persistence error resolves request once without raw details', () async {
+    final adapter = _Adapter(
+      (_, _) => ResponseBody.fromString(
+        'ok',
+        200,
+        headers: {
+          'set-cookie': ['fixture_good=ok; Path=/'],
+        },
+      ),
+    );
+    final dio = _dio(adapter, retries: 0);
+    addTearDown(() => dio.close(force: true));
+    await expectLater(
+      dio.get<String>(
+        '/test',
+        options: Options(extra: {'account': _PersistenceFailure()}),
+      ),
+      throwsA(
+        isA<DioException>().having(
+          (e) => e.error.toString(),
+          'sanitized error',
+          isNot(contains('fixture-private-data')),
+        ),
+      ),
+    );
+    expect(adapter.seen, hasLength(1));
+  });
+
+  test(
+    'error-response cookie persistence preserves original HTTP error',
+    () async {
+      final adapter = _Adapter(
+        (_, _) => ResponseBody.fromString(
+          'denied',
+          403,
+          headers: {
+            'set-cookie': ['fixture_good=ok; Path=/'],
+          },
+        ),
+      );
+      final dio = _dio(adapter, retries: 0);
+      addTearDown(() => dio.close(force: true));
+      await expectLater(
+        dio.post<String>(
+          '/test',
+          options: Options(extra: {'account': _PersistenceFailure()}),
+        ),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.response?.statusCode,
+            'HTTP status',
+            403,
+          ),
+        ),
+      );
+      expect(adapter.seen, hasLength(1));
+    },
+  );
+
+  test(
+    'malformed explicit request cookie fails closed without leaking its value',
+    () async {
+      final adapter = _Adapter((_, _) => _ok());
+      final dio = _dio(adapter, retries: 0);
+      addTearDown(() => dio.close(force: true));
+      await expectLater(
+        dio.post<String>(
+          '/test',
+          options: Options(
+            extra: {'account': _account()},
+            headers: {'cookie': 'fixture-private-data'},
+          ),
+        ),
+        throwsA(
+          isA<DioException>().having(
+            (e) => e.error.toString(),
+            'sanitized error',
+            isNot(contains('fixture-private-data')),
+          ),
+        ),
+      );
+      expect(adapter.seen, isEmpty);
     },
   );
 }

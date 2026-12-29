@@ -16,7 +16,27 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:material_ui/material_ui.dart';
 
-final _setCookieReg = RegExp('(?<=)(,)(?=[^;]+?=)');
+// Only a comma immediately followed by a cookie-name token and '='
+// separates a coalesced field. Do not split the weekday comma in Expires.
+final _setCookieReg = RegExp(r',\s*(?=[^;,=\s]+\s*=)');
+
+Iterable<String> _splitSetCookie(String header) sync* {
+  var start = 0;
+  var inQuotes = false;
+  for (var i = 0; i < header.length; i++) {
+    final char = header.codeUnitAt(i);
+    if (char == 0x22) {
+      inQuotes = !inQuotes;
+    } else if (char == 0x2c && !inQuotes) {
+      final match = _setCookieReg.matchAsPrefix(header, i);
+      if (match == null) continue;
+      yield header.substring(start, i);
+      start = match.end;
+      i = start - 1;
+    }
+  }
+  yield header.substring(start);
+}
 
 class AccountManager extends Interceptor {
   AccountManager();
@@ -126,9 +146,20 @@ class AccountManager extends Interceptor {
       }
       return handler.next(options);
     } else {
-      account.cookieJar
-          .loadForRequest(options.uri)
-          .then((cookies) {
+      void rejectCookieFailure(StackTrace stack) {
+        handler.reject(
+          DioException(
+            requestOptions: options,
+            error: StateError('Account cookie preparation failed'),
+            stackTrace: stack,
+          ),
+          true,
+        );
+      }
+
+      account.cookieJar.loadForRequest(options.uri).then(
+        (cookies) {
+          try {
             final original = options.extra.putIfAbsent(
               originalCookieKey,
               () => options.headers[HttpHeaders.cookieHeader] as String?,
@@ -154,40 +185,35 @@ class AccountManager extends Interceptor {
             options.headers[HttpHeaders.cookieHeader] = newCookies.isNotEmpty
                 ? newCookies
                 : '';
-            handler.next(options);
-          })
-          .catchError((Object e, StackTrace s) {
-            final err = DioException(
-              requestOptions: options,
-              error: e,
-              stackTrace: s,
-            );
-            handler.reject(err, true);
-          });
+          } catch (_, stack) {
+            rejectCookieFailure(stack);
+            return;
+          }
+          handler.next(options);
+        },
+        onError: (Object _, StackTrace stack) => rejectCookieFailure(stack),
+      );
     }
   }
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
     if (_boundRequestAccount(response.requestOptions) case final account?) {
-      final future = _saveCookies(
-        account,
-        response,
-      ).whenComplete(() => handler.next(response));
-      assert(() {
-        future.catchError(
-          (Object e, StackTrace s) {
-            throw DioException(
-              requestOptions: response.requestOptions,
-              error: e,
-              stackTrace: s,
-            );
-          },
-        );
-        return true;
-      }());
+      // Resolve exactly once in both builds. Unexpected persistence failures
+      // must not escape an unobserved Future or silently claim success.
+      _saveCookies(account, response).then(
+        (_) => handler.next(response),
+        onError: (Object _, StackTrace stack) => handler.reject(
+          DioException(
+            requestOptions: response.requestOptions,
+            response: response,
+            error: StateError('Account cookie persistence failed'),
+            stackTrace: stack,
+          ),
+        ),
+      );
     } else {
-      return handler.next(response);
+      handler.next(response);
     }
   }
 
@@ -204,13 +230,9 @@ class AccountManager extends Interceptor {
       if (_boundRequestAccount(options) case final account?) {
         _saveCookies(account, res).then(
           (_) => handler.next(err),
-          onError: (Object e, StackTrace s) => handler.next(
-            DioException(
-              requestOptions: options,
-              error: e,
-              stackTrace: s,
-            ),
-          ),
+          // Keep the original request failure. Cookie parsing/persistence
+          // must never replace its status or reveal raw header contents.
+          onError: (Object _, StackTrace _) => handler.next(err),
         );
         return;
       }
@@ -253,20 +275,30 @@ class AccountManager extends Interceptor {
   }
 
   static Future<void> _saveCookies(Account account, Response response) async {
-    final setCookies = response.headers[HttpHeaders.setCookieHeader];
-    if (setCookies == null || setCookies.isEmpty) {
-      return;
-    }
-    final List<Cookie> cookies = setCookies
-        .map((str) => str.split(_setCookieReg))
-        .expand((cookie) => cookie)
-        .where((cookie) => cookie.isNotEmpty)
-        .map(Cookie.fromSetCookieValue)
-        .toList();
     // Set-Cookie belongs to the response origin, never to the Location host.
     final originalUri = response.requestOptions.uri;
     final realUri = originalUri.resolveUri(response.realUri);
     if (!_isAccountOrigin(realUri)) return;
+    final setCookies = response.headers[HttpHeaders.setCookieHeader];
+    if (setCookies == null || setCookies.isEmpty) return;
+    final cookies = <Cookie>[];
+    for (final header in setCookies) {
+      for (final part in _splitSetCookie(header)) {
+        final candidate = part.trim();
+        if (candidate.isEmpty) continue;
+        try {
+          final cookie = Cookie.fromSetCookieValue(candidate);
+          if (cookie.name.isNotEmpty) cookies.add(cookie);
+        } on HttpException {
+          // Ignore only the malformed field. Never log its contents.
+        } on FormatException {
+          // Malformed cookie value or attribute.
+        } on ArgumentError {
+          // Invalid cookie name/value.
+        }
+      }
+    }
+    if (cookies.isEmpty) return;
     await account.cookieJar.saveFromResponse(realUri, cookies);
     await account.onChange();
   }

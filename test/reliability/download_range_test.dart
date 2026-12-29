@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:PiliPlus/http/init.dart';
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/services/download/download_manager.dart';
+import 'package:PiliPlus/utils/accounts/account.dart' show NoAccount;
 
 // Real production DownloadManager, real file IO and Dio. Only remote HTTP is
 // synthetic; no network or user media/downloads.
@@ -119,6 +120,11 @@ void main() {
     expect(manager.status, DownloadStatus.completed);
     expect(await file.readAsBytes(), [10, 20, 30, 40]);
     expect(completions.single, isNull);
+    final request = fixture.requests.single;
+    expect(request.headers['range'], isNull);
+    expect(request.headers['accept-encoding'], 'identity');
+    expect(request.extra['account'], isA<NoAccount>());
+    expect(request.receiveTimeout, const Duration(seconds: 30));
   });
 
   test('valid 206 suffix with matching offset yields exact bytes', () async {
