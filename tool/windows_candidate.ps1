@@ -43,7 +43,12 @@ Test-PiliCandidateHash "$bundle/PILIDESK_BUILD.json" (Get-FileHash "$local/relea
 $expected = @($lock.app) + @($lock.dlls.Keys)
 $actual = @(Get-ChildItem -LiteralPath $bundle -File -Recurse | Where-Object Extension -in '.exe','.dll' |
     ForEach-Object { [IO.Path]::GetRelativePath($bundle, $_.FullName) })
-if (Compare-Object $expected $actual) { throw 'Unexpected PE inventory. Check Vulkan, SwiftShader and stale plugin binaries.' }
+$diff = @(Compare-Object $expected $actual)
+if ($diff.Count) {
+    $missing = @($diff | Where-Object SideIndicator -eq '<=' | ForEach-Object InputObject)
+    $unexpected = @($diff | Where-Object SideIndicator -eq '=>' | ForEach-Object InputObject)
+    throw "Unexpected PE inventory (expected $($expected.Count), actual $($actual.Count)); missing: [$($missing -join ', ')]; unexpected: [$($unexpected -join ', ')]."
+}
 foreach ($name in $lock.dlls.Keys) { Test-PiliCandidateHash "$bundle/$name" $lock.dlls[$name] }
 foreach ($name in $lock.app_runtime.Keys) { Test-PiliCandidateHash "$bundle/$name" $lock.app_runtime[$name] }
 foreach ($folder in 'app-notices','native-notices') {

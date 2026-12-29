@@ -57,7 +57,15 @@ add_subdirectory("runner")
 
 # Generated plugin build rules, which manage building the plugins and adding
 # them to the application.
+# The app uses JNI only through Android-specific bindings. A hosted Windows
+# runner may have a JDK installed, unlike a local Windows workstation. Do not
+# let the optional jni plugin discover that JDK and bundle dartjni.dll (which
+# would also introduce a JVM runtime dependency outside our release inventory).
+set(CMAKE_DISABLE_FIND_PACKAGE_JNI TRUE)
 include(flutter/generated_plugins.cmake)
+if(TARGET jni)
+  message(FATAL_ERROR "Windows package must not build the Android-only JNI bridge")
+endif()
 include(cmake/pilidesk_angle.cmake)
 include(cmake/pilidesk_webview.cmake)
 
