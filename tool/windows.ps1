@@ -86,7 +86,10 @@ if ($Task -eq 'Setup' -and !(Test-Path $flutter)) {
     $archive = "flutter_windows_$version-stable.zip"
     $zip = Join-Path $local $archive
     if (!(Test-Path $zip) -or (Get-FileHash $zip).Hash -ne $sha256) {
-        Invoke-PiliCommand curl.exe --limit-rate 3M --fail --location --proto '=https' --retry 2 --continue-at - --output $zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/$archive"
+        # Limit local downloads to avoid monopolizing the owner's connection.
+        # GitHub-hosted jobs have a dedicated runner and may fetch faster.
+        $downloadRate = if ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted') { '24M' } else { '3M' }
+        Invoke-PiliCommand curl.exe --limit-rate $downloadRate --fail --location --proto '=https' --retry 2 --continue-at - --output $zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/$archive"
     }
     if ((Get-FileHash $zip).Hash -ne $sha256) { throw "Invalid archive. Inspect $zip before retrying." }
     Invoke-PiliCommand tar.exe -xf $zip -C $local
