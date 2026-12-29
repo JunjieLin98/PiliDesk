@@ -36,7 +36,7 @@ class PlDanmaku extends StatefulWidget {
 class _PlDanmakuState extends State<PlDanmaku> {
   PlPlayerController get playerController => widget.playerController;
 
-  late final PlDanmakuController _plDanmakuController;
+  late PlDanmakuController _plDanmakuController;
   DanmakuController<DanmakuExtra>? _controller;
   int latestAddedPosition = -1;
 
@@ -48,18 +48,21 @@ class _PlDanmakuState extends State<PlDanmaku> {
       playerController,
       widget.isFileSource,
     );
-    if (playerController.enableShowDanmaku.value) {
-      if (widget.isFileSource) {
-        _plDanmakuController.initFileDmIfNeeded();
-      } else {
-        _plDanmakuController.queryDanmaku(
-          DmUtils.calcSegment(playerController.positionInMilliseconds),
-        );
-      }
-    }
+    _primeDanmaku();
     playerController
       ..addStatusLister(playerListener)
       ..addPositionListener(videoPositionListen);
+  }
+
+  void _primeDanmaku() {
+    if (!playerController.enableShowDanmaku.value) return;
+    if (widget.isFileSource) {
+      _plDanmakuController.initFileDmIfNeeded();
+    } else {
+      _plDanmakuController.queryDanmaku(
+        DmUtils.calcSegment(playerController.positionInMilliseconds),
+      );
+    }
   }
 
   @override
@@ -74,8 +77,37 @@ class _PlDanmakuState extends State<PlDanmaku> {
         ),
       );
     }
-    if (widget.cid != oldWidget.cid) {
-      _plDanmakuController.reset(widget.cid);
+    final changedPlayer = !identical(
+      oldWidget.playerController,
+      playerController,
+    );
+    final changedSource = oldWidget.isFileSource != widget.isFileSource;
+    if (changedPlayer) {
+      final oldPlayer = oldWidget.playerController
+        ..removeStatusLister(playerListener)
+        ..removePositionListener(videoPositionListen);
+      if (identical(oldPlayer.danmakuController, _controller)) {
+        oldPlayer.danmakuController = null;
+      }
+      playerController
+        ..danmakuController = _controller
+        ..addStatusLister(playerListener)
+        ..addPositionListener(videoPositionListen);
+    }
+    if (changedPlayer || changedSource || widget.cid != oldWidget.cid) {
+      latestAddedPosition = -1;
+      _controller?.clear();
+      if (changedPlayer || changedSource) {
+        _plDanmakuController.dispose();
+        _plDanmakuController = PlDanmakuController(
+          widget.cid,
+          playerController,
+          widget.isFileSource,
+        );
+      } else {
+        _plDanmakuController.reset(widget.cid);
+      }
+      _primeDanmaku();
     }
   }
 
@@ -164,6 +196,9 @@ class _PlDanmakuState extends State<PlDanmaku> {
       ..removePositionListener(videoPositionListen)
       ..removeStatusLister(playerListener);
     _plDanmakuController.dispose();
+    if (identical(playerController.danmakuController, _controller)) {
+      playerController.danmakuController = null;
+    }
     _controller = null;
     super.dispose();
   }
@@ -176,6 +211,7 @@ class _PlDanmakuState extends State<PlDanmaku> {
     );
     return DanmakuScreen<DanmakuExtra>(
       createdController: (e) {
+        if (!mounted) return;
         playerController.danmakuController = _controller = e;
       },
       option: option,

@@ -25,45 +25,58 @@ class PlDanmakuController {
   final PlPlayerController _plPlayerController;
 
   late int _cid;
+  int _epoch = 0;
+  bool _disposed = false;
   late final Set<int> _requestedSeg = HashSet();
   late final Map<int, List<DanmakuElem>> _dmSegMap = HashMap();
 
   void dispose() {
+    _disposed = true;
+    _epoch++;
     _dmSegMap.clear();
     _requestedSeg.clear();
   }
 
   void reset(int cid) {
+    if (_disposed) return;
+    _epoch++;
+    _fileDmLoaded = false;
     _cid = cid;
     _dmSegMap.clear();
     _requestedSeg.clear();
   }
 
   Future<void> queryDanmaku(int segmentIndex) async {
-    if (_isFileSource) {
+    if (_disposed || _isFileSource || !_requestedSeg.add(segmentIndex)) {
       return;
     }
-    if (_requestedSeg.contains(segmentIndex)) {
-      return;
-    }
-    _requestedSeg.add(segmentIndex);
-    final res = await DmGrpc.dmSegMobile(
-      cid: _cid,
-      segmentIndex: segmentIndex + 1,
-    );
-
-    if (res case Success(:final response)) {
-      if (response.state == 1) {
-        _plPlayerController.dmState.add(_cid);
+    final epoch = _epoch;
+    final requestedCid = _cid;
+    try {
+      final res = await DmGrpc.dmSegMobile(
+        cid: requestedCid,
+        segmentIndex: segmentIndex + 1,
+      );
+      // A completed request from a previous episode must not mutate the
+      // new episode's segment cache or its closed-danmaku flag.
+      if (_disposed || epoch != _epoch) return;
+      if (res case Success(:final response)) {
+        if (response.state == 1) {
+          _plPlayerController.dmState.add(requestedCid);
+        } else if (response.hasState() && response.state == 0) {
+          _plPlayerController.dmState.remove(requestedCid);
+        }
+        handleDanmaku(response.elems);
+      } else {
+        _requestedSeg.remove(segmentIndex);
       }
-      handleDanmaku(response.elems);
-    } else {
-      _requestedSeg.remove(segmentIndex);
+    } catch (_) {
+      if (!_disposed && epoch == _epoch) _requestedSeg.remove(segmentIndex);
     }
   }
 
   void handleDanmaku(List<DanmakuElem> elems) {
-    if (elems.isEmpty) return;
+    if (_disposed || elems.isEmpty) return;
     final uniques = HashMap<String, DanmakuElem>();
 
     final filters = _plPlayerController.filters;
@@ -95,6 +108,7 @@ class PlDanmakuController {
   }
 
   List<DanmakuElem>? getCurrentDanmaku(int progress) {
+    if (_disposed) return null;
     if (_isFileSource) {
       initFileDmIfNeeded();
     } else {
@@ -110,13 +124,13 @@ class PlDanmakuController {
   bool _fileDmLoaded = false;
 
   void initFileDmIfNeeded() {
-    if (_fileDmLoaded) return;
+    if (_disposed || _fileDmLoaded) return;
     _fileDmLoaded = true;
-    _initFileDm();
+    _initFileDm(_epoch);
   }
 
   @pragma('vm:notify-debugger-on-exception')
-  Future<void> _initFileDm() async {
+  Future<void> _initFileDm(int epoch) async {
     try {
       final file = File(
         path.join(
@@ -126,11 +140,11 @@ class PlDanmakuController {
       );
       if (!file.existsSync()) return;
       final bytes = await file.readAsBytes();
-      if (bytes.isEmpty) return;
+      if (_disposed || epoch != _epoch || bytes.isEmpty) return;
       final elem = DmSegMobileReply.fromBuffer(bytes).elems;
       handleDanmaku(elem);
     } catch (e, s) {
-      Utils.reportError(e, s);
+      if (!_disposed && epoch == _epoch) Utils.reportError(e, s);
     }
   }
 }
