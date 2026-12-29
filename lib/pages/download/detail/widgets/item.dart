@@ -173,7 +173,7 @@ class DetailItem extends StatelessWidget {
           ? (entry.pageData?.part ?? entry.ep?.showTitle)
           : null,
       metadata:
-          '${entry.totalBytes.formatSize}${entry.ownerName != null ? '  ${entry.ownerName}' : ''}',
+          '${entry.transferTotal.formatSize}${entry.ownerName != null ? '  ${entry.ownerName}' : ''}',
       durationMs: entry.totalTimeMilli,
       progressMs: progress != null && cid != null
           ? GStorage.watchProgress.get(cid.toString())
@@ -410,7 +410,7 @@ class DetailItem extends StatelessWidget {
                           left: 0,
                           bottom: 0,
                           child: Text(
-                            '${entry.totalBytes.formatSize}${entry.ownerName != null ? '  ${entry.ownerName}' : ''}',
+                            '${entry.transferTotal.formatSize}${entry.ownerName != null ? '  ${entry.ownerName}' : ''}',
                             style: TextStyle(
                               fontSize: 12,
                               height: 1.6,
@@ -436,23 +436,9 @@ class DetailItem extends StatelessWidget {
                                           downloadService.curDownload.value;
                                       if (curDownload != null &&
                                           identical(curDownload, entry)) {
-                                        final status = curDownload.status;
-                                        final color = status != .pause
-                                            ? theme.colorScheme.primary
-                                            : theme.colorScheme.outline;
-                                        return progressWidget(
-                                          statusMsg: status.message,
-                                          progressStr:
-                                              status == .downloading ||
-                                                  status == .pause
-                                              ? '${curDownload.downloadedBytes.formatSize}/${curDownload.totalBytes.formatSize}'
-                                              : '',
-                                          progress: curDownload.totalBytes == 0
-                                              ? 0
-                                              : curDownload.downloadedBytes /
-                                                    curDownload.totalBytes,
-                                          color: color,
-                                          highlightColor: theme.highlightColor,
+                                        return entryProgress(
+                                          theme,
+                                          active: true,
                                         );
                                       }
                                       return entryProgress(theme);
@@ -471,22 +457,33 @@ class DetailItem extends StatelessWidget {
     );
   }
 
-  Widget entryProgress(ThemeData theme) => progressWidget(
-    statusMsg: entry.status.message,
-    progressStr: entry.totalBytes == 0
-        ? ''
-        : '${entry.downloadedBytes.formatSize}/${entry.totalBytes.formatSize}',
-    progress: entry.totalBytes == 0
-        ? 0
-        : entry.downloadedBytes / entry.totalBytes,
-    color: theme.colorScheme.outline,
-    highlightColor: theme.highlightColor,
-  );
+  Widget entryProgress(ThemeData theme, {bool active = false}) {
+    final total = entry.transferTotal;
+    final bytes = entry.transferBytes;
+    final pending =
+        (entry.status == .downloading || entry.status == .audioDownloading) &&
+        total > 0 &&
+        bytes >= total;
+    return progressWidget(
+      statusMsg: pending ? '正在校验' : entry.status.message,
+      progressStr: total > 0
+          ? '${bytes.formatSize}/${total.formatSize}'
+          : bytes > 0
+          ? bytes.formatSize
+          : '',
+      progress:
+          entry.transferFraction ?? (entry.status.isDownloading ? null : 0),
+      color: active && entry.status != .pause
+          ? theme.colorScheme.primary
+          : theme.colorScheme.outline,
+      highlightColor: theme.highlightColor,
+    );
+  }
 
   Widget progressWidget({
     required String statusMsg,
     required String progressStr,
-    required double progress,
+    required double? progress,
     required Color color,
     required Color highlightColor,
   }) {
@@ -506,12 +503,12 @@ class DetailItem extends StatelessWidget {
                 color: color,
               ),
             ),
-            Text(
-              progressStr,
-              style: TextStyle(
-                fontSize: 12,
-                height: 1,
-                color: color,
+            Flexible(
+              child: Text(
+                progressStr,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, height: 1, color: color),
               ),
             ),
           ],

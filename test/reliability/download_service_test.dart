@@ -4,6 +4,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:PiliPlus/http/init.dart';
+import 'package:PiliPlus/pages/common/multi_select/base.dart';
+import 'package:PiliPlus/pages/download/detail/widgets/item.dart';
+import 'package:material_ui/material_ui.dart'
+    show Column, LinearProgressIndicator, ThemeData;
 import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/path_utils.dart';
@@ -14,7 +18,11 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'offline_http.dart';
 
+class _Selection extends Fake
+    implements MultiSelectBase<BiliDownloadEntryInfo> {}
+
 class _Media implements HttpClientAdapter {
+  bool unknownAudioLength = false;
   final video = StreamController<Uint8List>();
   final audio = StreamController<Uint8List>();
   final requests = <RequestOptions>[];
@@ -55,7 +63,8 @@ class _Media implements HttpClientAdapter {
           first ? video.stream : audio.stream,
           200,
           headers: {
-            'content-length': [first ? '4' : '3'],
+            if (first || !unknownAudioLength)
+              'content-length': [first ? '4' : '3'],
             'etag': ['"fixture"'],
           },
         ),
@@ -414,5 +423,89 @@ void main() {
       );
       expect(await file.readAsBytes(), [1]);
     },
+  );
+
+  double? indicator() {
+    final item = DetailItem(
+      entry: entry,
+      downloadService: service,
+      showTitle: true,
+      isCurr: true,
+      controller: _Selection(),
+    );
+    final column = item.entryProgress(ThemeData.light()) as Column;
+    return (column.children.last as LinearProgressIndicator).value;
+  }
+
+  test(
+    'combined progress follows audio after video and persists both counts',
+    () async {
+      await finish(media.video, [1, 2, 3, 4]);
+      await _until(() => entry.status == DownloadStatus.audioDownloading);
+      expect(indicator(), closeTo(4 / 7, .0001));
+      media.audio.add(Uint8List.fromList([5, 6]));
+      await _until(() => entry.toJson()['audio_downloaded_bytes'] == 2);
+      expect(entry.status, DownloadStatus.audioDownloading);
+      expect(indicator(), closeTo(6 / 7, .0001));
+      await service.cancelDownload(isDelete: false, downloadNext: false);
+      final saved = await service.readEntryMetadata(dir.path);
+      expect(saved?['downloaded_bytes'], 4);
+      expect(saved?['total_bytes'], 4);
+      expect(saved?['audio_downloaded_bytes'], 2);
+      expect(saved?['audio_total_bytes'], 3);
+      final restored = BiliDownloadEntryInfo.fromJson(saved!, dir.path);
+      expect(restored.toJson()['audio_downloaded_bytes'], 2);
+      expect(indicator(), closeTo(6 / 7, .0001));
+      expect(entry.status, DownloadStatus.pause);
+    },
+  );
+
+  test('combined progress counts audio-first and never completes after truncated video', () async {
+    await finish(media.audio, [5, 6, 7]);
+    media.video.add(Uint8List.fromList([1]));
+    await _until(() => entry.downloadedBytes == 1);
+    expect(indicator(), closeTo(4 / 7, .0001));
+    await media.video.close();
+    await _until(() => entry.status == DownloadStatus.failDownload);
+    expect(indicator(), isNot(1.0));
+    expect(entry.isCompleted, isFalse);
+  });
+
+  test('combined progress remains indeterminate for unknown audio length until EOF', () async {
+    await service.cancelDownload(isDelete: false, downloadNext: false);
+    await media.video.close();
+    await media.audio.close();
+    media = _Media()..unknownAudioLength = true;
+    Request.dio.httpClientAdapter = media;
+    await service.queueDownload(entry);
+    await _until(() => media.audio.hasListener && media.video.hasListener);
+    await finish(media.video, [1, 2, 3, 4]);
+    await _until(() => entry.status == DownloadStatus.audioDownloading);
+    expect(indicator(), isNull);
+    await finish(media.audio, [5, 6, 7]);
+    await _until(() => entry.isCompleted);
+    expect(indicator(), 1.0);
+    expect(entry.toJson()['audio_total_bytes'], 3);
+  });
+
+  test(
+    'combined progress cannot show 100 percent before the metadata commit',
+    () async {
+      final handle = await File.fromUri(dir.uri.resolve('entry.json')).open();
+      try {
+        await finish(media.video, [1, 2, 3, 4]);
+        await finish(media.audio, [5, 6, 7]);
+        await _until(
+          () => dir.listSync().any((e) => e.path.contains('.pilidesk-entry-')),
+        );
+        expect(entry.isCompleted, isFalse);
+        expect(indicator(), isNot(1.0));
+      } finally {
+        await handle.close();
+      }
+      await _until(() => entry.isCompleted);
+      expect(indicator(), 1.0);
+    },
+    skip: !Platform.isWindows,
   );
 }

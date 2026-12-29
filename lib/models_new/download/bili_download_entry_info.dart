@@ -28,6 +28,28 @@ class BiliDownloadEntryInfo with MultiSelectData {
   bool isCompleted;
   int totalBytes;
   int downloadedBytes;
+  // Keep the primary byte counters compatible with existing entry.json files.
+  int audioTotalBytes;
+  int audioDownloadedBytes;
+
+  bool get separateAudio => mediaType == 2 && hasDashAudio && !audioOnly;
+  int get transferBytes =>
+      downloadedBytes + (separateAudio ? audioDownloadedBytes : 0);
+  int get transferTotal {
+    if (!separateAudio) return totalBytes;
+    if (totalBytes <= 0 || audioTotalBytes <= 0) return 0;
+    return totalBytes + audioTotalBytes;
+  }
+
+  // At EOF the peer sink or entry.json commit may still fail. Use an
+  // indeterminate bar for validation instead of rounding up to success.
+  double? get transferFraction {
+    if (isCompleted) return 1;
+    final total = transferTotal;
+    if (total <= 0 || transferBytes >= total) return null;
+    return transferBytes.clamp(0, total) / total;
+  }
+
   final String title;
   String? typeTag;
   final String cover;
@@ -192,6 +214,8 @@ class BiliDownloadEntryInfo with MultiSelectData {
     required this.isCompleted,
     required this.totalBytes,
     required this.downloadedBytes,
+    this.audioTotalBytes = 0,
+    this.audioDownloadedBytes = 0,
     required this.title,
     this.typeTag,
     required this.cover,
@@ -234,6 +258,8 @@ class BiliDownloadEntryInfo with MultiSelectData {
     isCompleted: json['is_completed'] as bool,
     totalBytes: json['total_bytes'] as int,
     downloadedBytes: json['downloaded_bytes'] as int,
+    audioTotalBytes: json['audio_total_bytes'] as int? ?? 0,
+    audioDownloadedBytes: json['audio_downloaded_bytes'] as int? ?? 0,
     title: json['title'] as String,
     typeTag: json['type_tag'] as String?,
     cover: json['cover'] as String,
@@ -284,6 +310,8 @@ class BiliDownloadEntryInfo with MultiSelectData {
     'is_completed': isCompleted,
     'total_bytes': totalBytes,
     'downloaded_bytes': downloadedBytes,
+    if (separateAudio) 'audio_total_bytes': audioTotalBytes,
+    if (separateAudio) 'audio_downloaded_bytes': audioDownloadedBytes,
     'title': title,
     'type_tag': ?typeTag,
     'cover': cover,

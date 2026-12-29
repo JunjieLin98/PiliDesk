@@ -183,7 +183,7 @@ class PageInfoItem<T extends MultiSelectData> extends StatelessWidget {
                       mainAxisAlignment: .spaceBetween,
                       children: [
                         Text(
-                          '${pageInfo.entries.fold(0, (p, n) => p + n.totalBytes).formatSize}  ${pageInfo.entries.first.ownerName ?? ""}',
+                          '${pageInfo.entries.fold(0, (p, n) => p + n.transferTotal).formatSize}  ${pageInfo.entries.first.ownerName ?? ""}',
                           style: TextStyle(
                             fontSize: 12,
                             height: 1.6,

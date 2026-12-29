@@ -66,6 +66,7 @@ final class _Transfer {
   DownloadManager? video;
   DownloadManager? audio;
   bool receivedHeaders = false;
+  bool receivedAudioHeaders = false;
 }
 
 // ref https://github.com/10miaomiao/bilimiao2/blob/master/bilimiao-download/src/main/java/cn/a10miaomiao/bilimiao/download/DownloadService.kt
@@ -277,17 +278,29 @@ class DownloadService extends GetxService {
     if (!video.existsSync()) return false;
     final primary = video.lengthSync();
     if (primary == 0) return false;
-    var total = primary;
+    var secondary = 0;
     if (source.audioSource case final audio?) {
       final file = File(audio);
-      if (!file.existsSync() || file.lengthSync() == 0) return false;
-      total += file.lengthSync();
+      if (!file.existsSync()) return false;
+      secondary = file.lengthSync();
+      if (secondary == 0 ||
+          (entry.audioTotalBytes > 0 && secondary != entry.audioTotalBytes)) {
+        return false;
+      }
     }
-    // Some imported caches report both streams. This client records the
-    // primary representation's size. Old zero-size records lack this hint.
-    return entry.totalBytes <= 0 ||
-        entry.totalBytes == primary ||
-        entry.totalBytes == total;
+    // Older imports may record either the primary or the combined size.
+    if (entry.totalBytes > 0 &&
+        entry.totalBytes != primary &&
+        (entry.audioTotalBytes > 0 ||
+            entry.totalBytes != primary + secondary)) {
+      return false;
+    }
+    entry
+      ..totalBytes = primary
+      ..downloadedBytes = primary
+      ..audioTotalBytes = secondary
+      ..audioDownloadedBytes = secondary;
+    return true;
   }
 
   void downloadVideo({
@@ -1000,7 +1013,8 @@ class DownloadService extends GetxService {
           trackKey: _trackKey(entry, media, secondary: true),
           url: audio,
           path: path.join(dir.path, PathUtils.audioNameType2),
-          onReceiveProgress: null,
+          onReceiveProgress: (received, total) =>
+              _onReceive(run, received, total, audio: true),
           onDone: ([error]) => _onDone(run, error, audio: true),
         );
       }
@@ -1121,15 +1135,40 @@ class DownloadService extends GetxService {
     });
   }
 
-  void _onReceive(_Transfer run, int progress, int total) {
+  void _onReceive(
+    _Transfer run,
+    int progress,
+    int total, {
+    bool audio = false,
+  }) {
     if (!identical(_active, run)) return;
     final entry = run.entry;
-    run.receivedHeaders = true;
-    // A validated 206 suffix or a matching 416 may start above zero.
-    entry
-      ..totalBytes = total
-      ..downloadedBytes = progress;
-    _status(entry, DownloadStatus.downloading);
+    if (!run.receivedHeaders && !run.receivedAudioHeaders) {
+      // The retry may use a new representation. Wait for each manager's
+      // validated starting point before inheriting any previous byte counts.
+      entry
+        ..totalBytes = 0
+        ..downloadedBytes = 0
+        ..audioTotalBytes = 0
+        ..audioDownloadedBytes = 0;
+    }
+    if (audio) {
+      run.receivedAudioHeaders = true;
+      entry
+        ..audioTotalBytes = total
+        ..audioDownloadedBytes = progress;
+    } else {
+      run.receivedHeaders = true;
+      entry
+        ..totalBytes = total
+        ..downloadedBytes = progress;
+    }
+    _status(
+      entry,
+      run.video?.status == DownloadStatus.completed
+          ? DownloadStatus.audioDownloading
+          : DownloadStatus.downloading,
+    );
   }
 
   void _onDone(_Transfer run, Object? error, {required bool audio}) {
@@ -1231,13 +1270,20 @@ class DownloadService extends GetxService {
     if (!deleting) {
       try {
         // UI progress is throttled. Both file sinks have now drained, so
-        // store the actual primary byte count, not the last displayed tick.
+        // store the actual byte counts, not the last displayed tick.
         if (run.receivedHeaders && run.video != null) {
           final bytes = await File(run.video!.path).length();
           if (entry.totalBytes > 0 && bytes > entry.totalBytes) {
             throw const FileSystemException('Invalid local download length');
           }
           entry.downloadedBytes = bytes;
+        }
+        if (run.receivedAudioHeaders && run.audio != null) {
+          final bytes = await File(run.audio!.path).length();
+          if (entry.audioTotalBytes > 0 && bytes > entry.audioTotalBytes) {
+            throw const FileSystemException('Invalid local audio length');
+          }
+          entry.audioDownloadedBytes = bytes;
         }
         await _updateBiliDownloadEntryJson(entry);
       } on FileSystemException catch (error) {
