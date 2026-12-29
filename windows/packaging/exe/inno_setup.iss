@@ -37,12 +37,12 @@ Source: "{{SOURCE_DIR}}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdir
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
 [Icons]
-Name: "{autoprograms}\{{DISPLAY_NAME}}"; Filename: "{app}\{#DeskExe}"; Check: not IsLocalTest
-Name: "{autodesktop}\{{DISPLAY_NAME}}"; Filename: "{app}\{#DeskExe}"; Tasks: desktopicon; Check: not IsLocalTest
+Name: "{autoprograms}\{{DISPLAY_NAME}}"; Filename: "{app}\{#DeskExe}"; WorkingDir: "{app}"; Check: not IsLocalTest
+Name: "{autodesktop}\{{DISPLAY_NAME}}"; Filename: "{app}\{#DeskExe}"; WorkingDir: "{app}"; Tasks: desktopicon; Check: not IsLocalTest
 Name: "{userstartup}\{{DISPLAY_NAME}}"; Filename: "{app}\{#DeskExe}"; WorkingDir: "{app}"; Tasks: launchAtStartup; Check: not IsLocalTest
 
 [Run]
-Filename: "{app}\{#DeskExe}"; Description: "{cm:LaunchProgram,{{DISPLAY_NAME}}}"; Flags: runascurrentuser nowait postinstall skipifsilent
+Filename: "{app}\{#DeskExe}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{{DISPLAY_NAME}}}"; Flags: runascurrentuser nowait postinstall skipifsilent
 
 [Code]
 function IsLocalTest(): Boolean;

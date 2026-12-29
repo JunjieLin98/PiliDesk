@@ -1418,6 +1418,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   final RxBool volumeIndicator = false.obs;
   Timer? volumeTimer;
+  Timer? _volumeSaveTimer;
+  int get volumeRevision => _volumeIntent;
   bool volumeInterceptEventStream = false;
 
   final double maxVolume =
@@ -1455,13 +1457,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
   }
 
-  Future<void> setVolume(double volume, {bool showIndicator = true}) async {
+  Future<void> setVolume(
+    double volume, {
+    bool showIndicator = true,
+    bool persist = true,
+  }) async {
     if (_isDisposed || !volume.isFinite) return;
     volume = volume.clamp(0.0, maxVolume);
     final intent = ++_volumeIntent;
     final wasMuted = isMuted;
-    if (this.volume.value > 0) _lastNonZeroVolume = this.volume.value;
-    if (volume > 0) _lastNonZeroVolume = volume;
+    if (persist) {
+      if (this.volume.value > 0) _lastNonZeroVolume = this.volume.value;
+      if (volume > 0) _lastNonZeroVolume = volume;
+    }
     isMuted = volume == 0;
     if (this.volume.value != volume || wasMuted) {
       if (!Platform.isWindows || _videoPlayerController == null) {
@@ -1475,7 +1483,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             onWindowsApplied: (v) {
               if (!_isDisposed && intent == _volumeIntent) {
                 this.volume.value = v;
-                if (v > 0) _lastNonZeroVolume = v;
+                if (persist && v > 0) _lastNonZeroVolume = v;
                 isMuted = v == 0;
               }
             },
@@ -1500,13 +1508,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       if (_isDisposed) return;
       volumeIndicator.value = false;
       volumeInterceptEventStream = false;
-      if (PlatformUtils.isDesktop) {
-        setting.put(
-          SettingBoxKey.desktopVolume,
-          (Platform.isWindows ? this.volume.value : volume).toPrecision(3),
-        );
-      }
     });
+    if (persist && PlatformUtils.isDesktop) {
+      // Capture the user's applied intent, not a later temporary duck/mute.
+      final saved = (Platform.isWindows ? this.volume.value : volume)
+          .toPrecision(3);
+      _volumeSaveTimer?.cancel();
+      _volumeSaveTimer = Timer(const Duration(milliseconds: 200), () {
+        _volumeSaveTimer = null;
+        if (!_isDisposed) setting.put(SettingBoxKey.desktopVolume, saved);
+      });
+    }
   }
 
   /// Toggle Change the videofit accordingly
@@ -1909,6 +1921,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _isDisposed = true;
     volumeTimer?.cancel();
     volumeTimer = null;
+    _volumeSaveTimer?.cancel();
+    _volumeSaveTimer = null;
     volumeIndicator.value = false;
     volumeInterceptEventStream = false;
     _playerCount = 0;

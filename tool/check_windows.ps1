@@ -26,6 +26,8 @@ Assert-PiliFile 'windows/CMakeLists.txt' @('include(cmake/pilidesk_webview.cmake
 Assert-PiliFile 'tool/windows_candidate.ps1' @('windows_paths.py','windows_typography.py')
 & python -B "$PSScriptRoot/test_windows_paths.py"
 if ($LASTEXITCODE) { throw 'Windows path guard regression check failed' }
+& python -B "$PSScriptRoot/windows_manifest_test.py"
+if ($LASTEXITCODE) { throw 'Windows manifest and launch-directory regression check failed' }
 & python -B "$PSScriptRoot/windows_typography.py"
 if ($LASTEXITCODE) { throw 'Font source and notice check failed' }
 Add-Type -AssemblyName PresentationCore

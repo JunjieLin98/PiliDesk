@@ -4,6 +4,9 @@ import 'package:PiliPlus/pages/video/controller.dart';
 import 'package:PiliPlus/pages/video/widgets/cinema_transport.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
 import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
+import 'package:PiliPlus/plugin/pl_player/models/play_status.dart';
+import 'package:PiliPlus/services/audio_session.dart';
+import 'package:audio_session/audio_session.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,6 +14,7 @@ import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'controlled_player.dart';
+import 'audio_session_readiness_test.dart' show FixtureSession;
 import 'offline_http.dart';
 import 'power_isolation.dart';
 
@@ -168,4 +172,86 @@ void main() {
     expect(controller.volume.value, .6);
     expect(native.volumes.last, 60.0);
   });
+  test(
+    'temporary system duck does not persist a reduced user volume',
+    () async {
+      controller.volume.value = .8;
+      controller.playerStatus = PlayerStatus.playing;
+      await GStorage.setting.put(SettingBoxKey.desktopVolume, .8);
+      final fixture = FixtureSession()..ready.complete();
+      final session = AudioSessionHandler(
+        loadSession: () => Future.value(fixture),
+      );
+      addTearDown(() async {
+        await session.dispose();
+        await fixture.close();
+      });
+      await session.initSession();
+      fixture.interruptions.add(
+        AudioInterruptionEvent(true, AudioInterruptionType.duck),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(controller.volume.value, .4);
+      expect(GStorage.setting.get(SettingBoxKey.desktopVolume), .8);
+      fixture.interruptions.add(
+        AudioInterruptionEvent(false, AudioInterruptionType.duck),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(controller.volume.value, .8);
+      expect(GStorage.setting.get(SettingBoxKey.desktopVolume), .8);
+    },
+  );
+  test(
+    'pending manual volume save is not canceled by a temporary duck',
+    () async {
+      controller.volume.value = .8;
+      controller.playerStatus = PlayerStatus.playing;
+      await GStorage.setting.put(SettingBoxKey.desktopVolume, .8);
+      final fixture = FixtureSession()..ready.complete();
+      final session = AudioSessionHandler(
+        loadSession: () => Future.value(fixture),
+      );
+      addTearDown(() async {
+        await session.dispose();
+        await fixture.close();
+      });
+      await session.initSession();
+      await controller.setVolume(.6, showIndicator: false);
+      fixture.interruptions.add(
+        AudioInterruptionEvent(true, AudioInterruptionType.duck),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(controller.volume.value, .3);
+      expect(GStorage.setting.get(SettingBoxKey.desktopVolume), .6);
+    },
+  );
+  test(
+    'manual mute during system duck is not undone by interruption end',
+    () async {
+      controller.volume.value = .8;
+      controller.playerStatus = PlayerStatus.playing;
+      final fixture = FixtureSession()..ready.complete();
+      final session = AudioSessionHandler(
+        loadSession: () => Future.value(fixture),
+      );
+      addTearDown(() async {
+        await session.dispose();
+        await fixture.close();
+      });
+      await session.initSession();
+      fixture.interruptions.add(
+        AudioInterruptionEvent(true, AudioInterruptionType.duck),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.volume.value, .4);
+      await controller.toggleMute();
+      expect(controller.isMuted, isTrue);
+      fixture.interruptions.add(
+        AudioInterruptionEvent(false, AudioInterruptionType.duck),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.isMuted, isTrue);
+      expect(native.volumes.last, 0);
+    },
+  );
 }
