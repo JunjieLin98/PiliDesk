@@ -68,27 +68,49 @@ class _FontSettingPageState extends State<FontSettingPage> {
     scrollController = PrimaryScrollController.of(context);
   }
 
-  Future<void> _saveFontSetting() async {
-    if (_appFont != FontUtils.appFont) {
-      if (_appFont.isCustom) {
-        final bytes = _customFonts[_selectedFont];
-        assert(bytes != null);
-        FontUtils.fontFile.writeAsBytes(bytes!);
-      } else {
-        FontUtils.removeFontIfExists();
-      }
-      FontUtils.appFont = _appFont;
-    }
+  bool _saving = false;
 
-    await GStorage.setting.putAllNE({
-      SettingBoxKey.appFont: _selectedFont,
+  Future<void> _saveFontSetting() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final previous = FontUtils.appFont;
+    final requested = _appFont;
+    final settings = {
+      SettingBoxKey.appFont: requested.fontFamily,
       SettingBoxKey.appFontWeightV2: _selectedWeight,
       SettingBoxKey.defaultTextScale: _selectedScale,
-    });
+    };
+    final changed = requested != previous;
+    Future<void> publish() async {
+      await GStorage.setting.putAllNE(settings);
+    }
 
-    Get
-      ..back()
-      ..updateMyAppTheme();
+    try {
+      if (changed && requested.isCustom) {
+        final bytes = _customFonts[requested.fontFamily];
+        if (bytes == null || bytes.isEmpty) {
+          if (mounted) SmartDialog.showToast('自定义字体数据不可用，请重新选择');
+          return;
+        }
+        await FontUtils.saveCustomFont(bytes, publish: publish);
+      } else {
+        await publish();
+      }
+      FontUtils.appFont = requested;
+      if (changed && previous.isCustom && !requested.isCustom) {
+        if (!await FontUtils.removeFontIfExists() && mounted) {
+          SmartDialog.showToast('字体已保存，但旧字体文件未能清理');
+        }
+      }
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Get.back();
+      }
+      Get.updateMyAppTheme();
+    } catch (_) {
+      if (mounted) SmartDialog.showToast('保存字体设置失败');
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override
@@ -161,7 +183,7 @@ class _FontSettingPageState extends State<FontSettingPage> {
             child: const Text('重置'),
           ),
           TextButton(
-            onPressed: _saveFontSetting,
+            onPressed: _saving ? null : _saveFontSetting,
             child: const Text('确定'),
           ),
           const SizedBox(width: 12),

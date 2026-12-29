@@ -1319,4 +1319,37 @@ void main() {
     await started;
     expect(adapter.preparations, [78]);
   });
+  test('rescan isolates corrupt JSON and demotes unsafe or missing completed media without rewriting records', () async {
+    final valid = await add(81, done: true);
+    final unsafe = await add(82, done: true);
+    final missing = await add(83, done: true);
+    final corrupt = await add(84, queue: false);
+    final media = File(FileSource.fromEntry(valid).videoSource);
+    await media.create(recursive: true);
+    await media.writeAsBytes([1, 2, 3, 4]);
+    File record(BiliDownloadEntryInfo item) =>
+        File.fromUri(Directory(item.entryDirPath).uri.resolve('entry.json'));
+    await record(unsafe)
+        .writeAsString(jsonEncode(unsafe.toJson()..['type_tag'] = 'C:'));
+    await record(corrupt).writeAsString('{malformed');
+    final before = {
+      for (final item in [valid, unsafe, missing, corrupt])
+        item.cid: await record(item).readAsBytes(),
+    };
+    service.initDownloadList();
+    await service.waitForInitialization;
+    expect(service.downloadList.map((item) => item.cid), [81]);
+    expect(
+      service.waitDownloadQueue.map((item) => item.cid),
+      unorderedEquals([82, 83]),
+    );
+    for (final item in service.waitDownloadQueue) {
+      expect(item.isCompleted, isFalse);
+      expect(item.status, DownloadStatus.failDownload);
+    }
+    for (final item in [valid, unsafe, missing, corrupt]) {
+      expect(await record(item).readAsBytes(), before[item.cid]);
+    }
+    expect(media.readAsBytesSync(), [1, 2, 3, 4]);
+  });
 }

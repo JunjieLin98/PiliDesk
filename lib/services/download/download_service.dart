@@ -293,15 +293,7 @@ class DownloadService extends GetxService {
   }
 
   bool _hasMedia(BiliDownloadEntryInfo entry) {
-    final tag = entry.typeTag;
-    if (tag == null ||
-        tag.isEmpty ||
-        tag == '.' ||
-        tag == '..' ||
-        path.basename(tag) != tag ||
-        path.isAbsolute(tag)) {
-      return false;
-    }
+    if (!FileSource.isValidTypeTag(entry.typeTag)) return false;
     final source = FileSource.fromEntry(entry);
     final video = File(source.videoSource);
     if (!video.existsSync()) return false;
@@ -969,6 +961,9 @@ class DownloadService extends GetxService {
       );
       if (!run.valid) return;
       if (qaBefore != entry.preferedVideoQuality) waitDownloadQueue.refresh();
+      if (!FileSource.isValidTypeTag(entry.typeTag)) {
+        throw const FormatException('Invalid download media path segment');
+      }
       final dir = Directory(path.join(entry.entryDirPath, entry.typeTag));
       await _entryJsonLock.synchronized(() async {
         if (!run.valid) return;

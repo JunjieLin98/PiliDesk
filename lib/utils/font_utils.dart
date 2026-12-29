@@ -15,6 +15,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:jni/jni.dart';
 import 'package:path/path.dart' as path;
+import 'package:synchronized/synchronized.dart';
 import 'package:win32/win32.dart';
 
 typedef AppFont = ({String? fontFamily, bool isCustom});
@@ -71,11 +72,64 @@ abstract final class FontUtils {
     } catch (_) {}
   }
 
-  static void removeFontIfExists() {
-    if (fontFile.existsSync()) {
-      fontFile.delete();
+  static final _fontFileLock = Lock();
+
+  /// Replace a custom font only after a complete staged write. If saving the
+  /// corresponding preference fails, restore the prior file before returning.
+  static Future<void> saveCustomFont(
+    Uint8List bytes, {
+    required Future<void> Function() publish,
+  }) => _fontFileLock.synchronized(() async {
+    if (bytes.isEmpty) throw const FormatException('Empty custom font');
+    final target = fontFile;
+    final staging = await target.parent.createTemp('.pilidesk-font-');
+    final pending = File(path.join(staging.path, 'pending.otf'));
+    final backup = File(path.join(staging.path, 'previous.otf'));
+    bool hadPrevious = false, replaced = false, preserveBackup = false;
+    try {
+      await pending.writeAsBytes(bytes, flush: true);
+      hadPrevious = target.existsSync();
+      if (hadPrevious) await target.copy(backup.path);
+      await pending.rename(target.path);
+      replaced = true;
+      await publish();
+    } catch (_) {
+      if (replaced) {
+        try {
+          if (hadPrevious) {
+            await backup.rename(target.path);
+          } else if (target.existsSync()) {
+            await target.delete();
+          }
+        } catch (_) {
+          // If an unexpected external lock blocks rollback, keep the backup
+          // instead of deleting the last recoverable font.
+          preserveBackup = true;
+        }
+      }
+      rethrow;
+    } finally {
+      try {
+        if (pending.existsSync()) await pending.delete();
+        if (!preserveBackup) {
+          if (backup.existsSync()) await backup.delete();
+          await staging.delete();
+        }
+      } catch (_) {
+        // Cleanup of owned staging artifacts is best effort.
+      }
     }
-  }
+  });
+
+  static Future<bool> removeFontIfExists() =>
+      _fontFileLock.synchronized(() async {
+        try {
+          if (fontFile.existsSync()) await fontFile.delete();
+          return true;
+        } catch (_) {
+          return false;
+        }
+      });
 
   @pragma('vm:notify-debugger-on-exception')
   static Future<void> _loadFont(
