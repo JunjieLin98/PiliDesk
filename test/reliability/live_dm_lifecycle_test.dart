@@ -5,6 +5,7 @@ import 'package:PiliPlus/models_new/live/live_dm_info/data.dart';
 import 'package:PiliPlus/pages/live_room/controller.dart';
 import 'package:PiliPlus/pages/live_room/controller_mixin/dm_request_epoch.dart';
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/tcp/live.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -37,6 +38,31 @@ class RecordingLiveController extends LiveRoomController {
   Future<void> initDm(LiveDmInfoData info) async {
     tokens.add(info.token);
   }
+
+  Future<void> initActualDm(LiveDmInfoData info) => super.initDm(info);
+}
+
+class ProbeLiveStream extends LiveMessageStream {
+  ProbeLiveStream(String token, {required this.failConnection})
+    : super(streamToken: token, roomId: 123, uid: 0, servers: const []);
+  final bool failConnection;
+  @override
+  Future<void> init() async {
+    if (failConnection) close();
+  }
+}
+
+class RetryingLiveController extends RecordingLiveController {
+  final streams = <ProbeLiveStream>[];
+  @override
+  LiveMessageStream createLiveDmStream(LiveDmInfoData info, int targetRoom) {
+    final stream = ProbeLiveStream(info.token, failConnection: streams.isEmpty);
+    streams.add(stream);
+    return stream;
+  }
+
+  @override
+  Future<void> initDm(LiveDmInfoData info) => initActualDm(info);
 }
 
 void main() {
@@ -57,7 +83,10 @@ void main() {
     active = null;
     await Future<void>.delayed(Duration.zero);
   });
-  Future<RecordingLiveController> mount(WidgetTester t) async {
+  Future<RecordingLiveController> mount(
+    WidgetTester t, {
+    bool retrying = false,
+  }) async {
     await t.pumpWidget(
       GetMaterialApp(
         home: const Scaffold(body: Text('root')),
@@ -65,7 +94,9 @@ void main() {
           GetPage(
             name: '/live-test',
             page: () {
-              active = Get.put(RecordingLiveController());
+              active = Get.put<RecordingLiveController>(
+                retrying ? RetryingLiveController() : RecordingLiveController(),
+              );
               active!.messages.add(Object());
               return const Scaffold(body: Text('live'));
             },
@@ -213,4 +244,33 @@ void main() {
     expect(epoch.isInFlight, isFalse);
     expect(epoch.begin(), greaterThan(fresh));
   });
+  testWidgets(
+    'failed connection and later disconnect allow a new token and stream',
+    (t) async {
+      final c = (await mount(t, retrying: true) as RetryingLiveController)
+        ..startLiveMsgStream();
+      await tick(t);
+      reply(0, 'fixture-first');
+      await tick(t);
+      expect(c.streams.single.active, isFalse);
+      expect(c.msgStream, isNull);
+      expect(c.dmInfo, isNull);
+      c.startLiveMsgStream();
+      await tick(t);
+      expect(c.requests, hasLength(2));
+      reply(1, 'fixture-second');
+      await tick(t);
+      expect(c.msgStream, same(c.streams[1]));
+      expect(c.msgStream!.active, isTrue);
+      c
+        ..msgStream!.close()
+        ..startLiveMsgStream();
+      await tick(t);
+      expect(c.requests, hasLength(3));
+      reply(2, 'fixture-third');
+      await tick(t);
+      expect(c.msgStream, same(c.streams[2]));
+      expect(c.msgStream!.active, isTrue);
+    },
+  );
 }

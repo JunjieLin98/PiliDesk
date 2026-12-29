@@ -35,7 +35,12 @@ mixin _LiveDMStreamMixin
       stopLiveMsgStream();
       _dmRoomId = targetRoom;
     }
-    if (_msgStream != null) return;
+    final previous = _msgStream;
+    if (previous?.active ?? false) return;
+    if (previous != null) {
+      _msgStream = null;
+      dmInfo = null;
+    }
     final generation = _dmEpoch.begin();
     if (generation == null) return;
     bool active() =>
@@ -83,14 +88,7 @@ mixin _LiveDMStreamMixin
         _msgStream != null) {
       return;
     }
-    final stream = LiveMessageStream(
-      streamToken: info.token,
-      roomId: targetRoom,
-      uid: Accounts.heartbeat.mid,
-      servers: info.hostList
-          .map((host) => 'wss://${host.host}:${host.wssPort}/sub')
-          .toList(),
-    );
+    final stream = createLiveDmStream(info, targetRoom);
     _msgStream = stream;
     stream.addEventListener((message) {
       if (!isClosed && roomId == targetRoom && identical(_msgStream, stream)) {
@@ -98,7 +96,21 @@ mixin _LiveDMStreamMixin
       }
     });
     await stream.init();
+    if (!stream.active && identical(_msgStream, stream)) {
+      _msgStream = null;
+      dmInfo = null;
+    }
   }
+
+  LiveMessageStream createLiveDmStream(LiveDmInfoData info, int targetRoom) =>
+      LiveMessageStream(
+        streamToken: info.token,
+        roomId: targetRoom,
+        uid: Accounts.heartbeat.mid,
+        servers: info.hostList
+            .map((host) => 'wss://${host.host}:${host.wssPort}/sub')
+            .toList(),
+      );
 
   void addDm(dynamic msg, [DanmakuContentItem<DanmakuExtra>? item]) {
     _trimDm();

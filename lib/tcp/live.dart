@@ -153,17 +153,29 @@ class LiveMessageStream {
     required this.roomId,
     required this.uid,
     required this.servers,
-  });
+    WebSocketChannel Function(Uri)? channelFactory,
+    void Function(String)? onConnectionError,
+  }) : _channelFactory = channelFactory ?? WebSocketChannel.connect,
+       _showConnectionError = onConnectionError ?? SmartDialog.showToast;
+
+  final WebSocketChannel Function(Uri) _channelFactory;
+  final void Function(String) _showConnectionError;
 
   static final _zlib = ZLibDecoder();
 
   bool _active = true;
+  bool get active => _active;
+  bool _initStarted = false;
+  final _closed = Completer<void>();
+  WebSocketChannel? _pendingChannel;
   WebSocketChannel? _channel;
   StreamSubscription? _socketSubscription;
   Timer? _timer;
   static const String logTag = "LiveStreamService";
 
   Future<void> init() async {
+    if (!_active || _initStarted) return;
+    _initStarted = true;
     final authPackage = AuthPackage(
       header: const PackageHeader(
         protocolVer: 1,
@@ -180,38 +192,69 @@ class LiveMessageStream {
       ),
     );
 
-    // final marshaledData = authPackage.marshal();
-    // logger.d(marshaledData);
     try {
-      Future<WebSocketChannel> getSocket() async {
-        for (final server in servers) {
-          try {
-            final channel = WebSocketChannel.connect(Uri.parse(server));
-            await channel.ready;
-            return channel;
-          } catch (_) {}
+      for (final server in servers) {
+        if (!_active) return;
+        WebSocketChannel? candidate;
+        try {
+          candidate = _channelFactory(Uri.parse(server));
+          // A factory can synchronously stop this stream before returning.
+          if (!_active) {
+            candidate.ready.ignore();
+            _closeChannel(candidate);
+            return;
+          }
+          _pendingChannel = candidate;
+          await Future.any<void>([candidate.ready, _closed.future]);
+          if (!_active || !identical(_pendingChannel, candidate)) return;
+          // Atomically transfer ownership of a ready candidate.
+          _pendingChannel = null;
+          _channel = candidate;
+          break;
+        } catch (_) {
+          if (candidate != null && identical(_pendingChannel, candidate)) {
+            _pendingChannel = null;
+            _closeChannel(candidate);
+          }
+          if (!_active) return;
         }
-        throw Exception("all servers connect failed");
       }
-
-      _channel = await getSocket();
-      if (!_active) {
-        if (kDebugMode) logger.i("$logTag init inactive $hashCode");
+      if (!_active) return;
+      final channel = _channel;
+      if (channel == null) {
         close();
+        _showConnectionError('弹幕地址连接失败');
         return;
       }
-      // logger
-      //   ..d('$logTag ===> TCP连接建立')
-      //   ..d('$logTag ===> 发送认证包');
-      _socketSubscription = _channel?.stream.listen(
-        onData,
-        onDone: close,
-        onError: (_) => close(),
+      final subscription = channel.stream.listen(
+        (data) {
+          if (_active && identical(_channel, channel)) onData(data);
+        },
+        onDone: () {
+          if (identical(_channel, channel)) close();
+        },
+        onError: (_) {
+          if (identical(_channel, channel)) close();
+        },
       );
-      _channel?.sink.add(authPackage.marshal());
-    } catch (e) {
-      SmartDialog.showToast("弹幕地址链接失败: $e");
+      if (!_active || !identical(_channel, channel)) {
+        subscription.cancel().ignore();
+        return;
+      }
+      _socketSubscription = subscription;
+      channel.sink.add(authPackage.marshal());
+    } catch (_) {
+      if (!_active) return;
+      close();
+      _showConnectionError('弹幕地址连接失败');
     }
+  }
+
+  void _closeChannel(WebSocketChannel? channel) {
+    if (channel == null) return;
+    try {
+      channel.sink.close().ignore();
+    } catch (_) {}
   }
 
   @pragma('vm:notify-debugger-on-exception')
@@ -278,7 +321,7 @@ class LiveMessageStream {
 
   @pragma('vm:notify-debugger-on-exception')
   void onData(dynamic data) {
-    if (data is! Uint8List) return;
+    if (!_active || data is! Uint8List) return;
     final header = PackageHeaderRes.fromBytesData(data);
     if (header != null && header.totalSize <= data.length) {
       //心跳包回复不用处理
@@ -316,14 +359,21 @@ class LiveMessageStream {
   }
 
   void close() {
+    if (!_active) return;
     _active = false;
+    _closed.complete();
     if (kDebugMode) logger.i("$logTag close $hashCode");
     _timer?.cancel();
     _timer = null;
     _eventListeners.clear();
-    _socketSubscription?.cancel();
+    final subscription = _socketSubscription;
     _socketSubscription = null;
-    _channel?.sink.close();
+    final pending = _pendingChannel;
+    _pendingChannel = null;
+    final channel = _channel;
     _channel = null;
+    subscription?.cancel().ignore();
+    _closeChannel(pending);
+    if (!identical(channel, pending)) _closeChannel(channel);
   }
 }
