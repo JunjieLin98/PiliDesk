@@ -551,6 +551,8 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
     bool isStein = false,
   }) async {
     if (!videoDetailCtr.ownsPlayback) return false;
+    // A user selection supersedes any pending related autoplay.
+    _relatedEpoch++;
     final selection = videoDetailCtr.selectEpisode();
     try {
       final String bvid = episode.bvid ?? this.bvid;
@@ -611,9 +613,7 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
         // 重新请求相关视频
         if (videoDetailCtr.plPlayerController.showRelatedVideo) {
           try {
-            Get.find<RelatedController>(tag: heroTag)
-              ..bvid = bvid
-              ..queryData();
+            Get.find<RelatedController>(tag: heroTag).ensureFor(bvid);
           } catch (_) {}
         }
 
@@ -787,34 +787,98 @@ class UgcIntroController extends CommonIntroController with ReloadMixin {
     }
   }
 
+  int _relatedEpoch = 0;
+  ({String bvid, int cid, Object? source, Future<bool> result})?
+  _relatedPending;
+
+  bool get _hasPendingRelated {
+    final pending = _relatedPending;
+    return pending != null &&
+        pending.bvid == bvid &&
+        pending.cid == cid.value &&
+        identical(pending.source, videoDetailCtr.blockPlaybackIdentity);
+  }
+
+  @override
+  FutureOr<bool> nextPlayOnCompletion() {
+    final accepted = nextPlay();
+    if (!accepted) return false;
+    return _hasPendingRelated ? _relatedPending!.result : true;
+  }
+
   bool playRelated() {
-    RelatedController relatedCtr;
-    if (Get.isRegistered<RelatedController>(tag: heroTag)) {
-      relatedCtr = Get.find<RelatedController>(tag: heroTag);
-    } else {
-      relatedCtr = Get.put(RelatedController(autoQuery: false), tag: heroTag)
-        ..queryData().whenComplete(playRelated);
+    final detail = videoDetailCtr;
+    final player = detail.plPlayerController;
+    if (isClosed ||
+        !detail.ownsPlayback ||
+        player.playRepeat != PlayRepeat.autoPlayRelated ||
+        !player.showRelatedVideo) {
       return false;
     }
+    if (_hasPendingRelated) return true;
 
-    if (relatedCtr.loadingState.value case Success(:final response)) {
-      final firstItem = response?.firstOrNull;
-      if (firstItem == null) {
-        SmartDialog.showToast('暂无相关视频，停止连播');
-        return false;
+    final sourceBvid = bvid;
+    final sourceCid = cid.value;
+    final source = detail.blockPlaybackIdentity;
+    final wasCompleted = player.isCompleted;
+    final epoch = ++_relatedEpoch;
+    final related = Get.isRegistered<RelatedController>(tag: heroTag)
+        ? Get.find<RelatedController>(tag: heroTag)
+        : Get.put(
+            RelatedController(autoQuery: false, bvid: sourceBvid),
+            tag: heroTag,
+          );
+    bool current() =>
+        !isClosed &&
+        detail.ownsPlayback &&
+        epoch == _relatedEpoch &&
+        bvid == sourceBvid &&
+        cid.value == sourceCid &&
+        identical(detail.blockPlaybackIdentity, source) &&
+        player.playRepeat == PlayRepeat.autoPlayRelated &&
+        player.showRelatedVideo &&
+        (!wasCompleted || player.isCompleted);
+
+    Future<bool> resolve() async {
+      try {
+        await related.ensureFor(sourceBvid);
+        // A superseded attempt is not a reason to exit the new playback.
+        if (!current()) return true;
+        if (!related.readyFor(sourceBvid)) return false;
+        final firstItem = related.loadingState.value.dataOrNull?.firstOrNull;
+        if (firstItem == null) {
+          SmartDialog.showToast('暂无相关视频，停止连播');
+          return false;
+        }
+        final selection = onChangeEpisode(
+          BaseEpisodeItem(
+            aid: firstItem.aid,
+            bvid: firstItem.bvid,
+            cid: firstItem.cid,
+            cover: firstItem.cover,
+          ),
+        );
+        final selectionEpoch = _relatedEpoch;
+        final accepted = await selection;
+        return accepted || _relatedEpoch != selectionEpoch;
+      } catch (_) {
+        return !current();
       }
-      onChangeEpisode(
-        BaseEpisodeItem(
-          aid: firstItem.aid,
-          bvid: firstItem.bvid,
-          cid: firstItem.cid,
-          cover: firstItem.cover,
-        ),
-      );
-      return true;
     }
 
-    return false;
+    final result = resolve();
+    _relatedPending = (
+      bvid: sourceBvid,
+      cid: sourceCid,
+      source: source,
+      result: result,
+    );
+    unawaited(
+      result.then((_) {
+        if (identical(_relatedPending?.result, result)) _relatedPending = null;
+      }),
+    );
+    return true;
   }
 
   // ai总结

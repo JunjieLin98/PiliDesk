@@ -66,6 +66,9 @@ abstract class CommonIntroController extends GetxController
   bool prevPlay();
   bool nextPlay();
 
+  /// Automatic completion may need to wait for an asynchronous next item.
+  FutureOr<bool> nextPlayOnCompletion() => nextPlay();
+
   void actionShareVideo(BuildContext context);
 
   void onChangeEpisode(BaseEpisodeItem episode);

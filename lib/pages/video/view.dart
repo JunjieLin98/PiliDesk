@@ -279,7 +279,28 @@ class _VideoDetailPageVState extends State<VideoDetailPageV>
           case PlayRepeat.listOrder:
           case PlayRepeat.listCycle:
           case PlayRepeat.autoPlayRelated:
-            exitFlag = !introController.nextPlay();
+            final source = videoDetailController.blockPlaybackIdentity;
+            final sourceBvid = videoDetailController.bvid;
+            final sourceCid = videoDetailController.cid.value;
+            final mode = plPlayerController!.playRepeat;
+            final following = introController.nextPlayOnCompletion();
+            if (following is Future<bool>) {
+              exitFlag = !await following;
+              if (!mounted ||
+                  !videoDetailController.ownsPlayback ||
+                  videoDetailController.bvid != sourceBvid ||
+                  videoDetailController.cid.value != sourceCid ||
+                  !identical(
+                    videoDetailController.blockPlaybackIdentity,
+                    source,
+                  ) ||
+                  plPlayerController!.playRepeat != mode ||
+                  !plPlayerController!.isCompleted) {
+                return;
+              }
+            } else {
+              exitFlag = !following;
+            }
           case PlayRepeat.pause:
         }
       }

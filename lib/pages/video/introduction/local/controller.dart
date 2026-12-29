@@ -68,10 +68,10 @@ class LocalIntroController extends CommonIntroController {
     final currCid = videoDetailCtr.cid.value;
     final index = list.indexWhere((e) => e.cid == currCid);
     this.index.value = index;
-    if (PlatformUtils.isMobile) {
+    if (index >= 0 && PlatformUtils.isMobile) {
       onVideoDetailChange(list[index]);
     }
-    if (index != 0) {
+    if (index > 0) {
       SchedulerBinding.instance.addPostFrameCallback(jumpToCurr);
     }
   }
@@ -79,8 +79,12 @@ class LocalIntroController extends CommonIntroController {
   final index = (-1).obs;
   late final RxList<BiliDownloadEntryInfo> list;
 
+  bool get _mayNavigate => !isClosed && videoDetailCtr.ownsPlayback;
+  bool get _currentInList => index.value >= 0 && index.value < list.length;
+
   @override
   bool nextPlay({bool manual = true}) {
+    if (!_mayNavigate || !_currentInList) return false;
     final next = index.value + 1;
     if (next < list.length) {
       playIndex(next);
@@ -89,9 +93,8 @@ class LocalIntroController extends CommonIntroController {
       final playCtr = videoDetailCtr.plPlayerController;
       if (playCtr.playRepeat == .listCycle) {
         if (list.length == 1) {
-          if (playCtr.videoPlayerController case final ctr?) {
-            ctr.seek(Duration.zero).whenComplete(ctr.play);
-          }
+          if (!videoDetailCtr.sourceReady) return false;
+          playCtr.play(repeat: true);
         } else {
           playIndex(0);
         }
@@ -103,6 +106,7 @@ class LocalIntroController extends CommonIntroController {
 
   @override
   bool prevPlay() {
+    if (!_mayNavigate || !_currentInList) return false;
     final prev = index.value - 1;
     if (prev >= 0) {
       playIndex(prev);
@@ -115,6 +119,7 @@ class LocalIntroController extends CommonIntroController {
     int index, {
     BiliDownloadEntryInfo? entry,
   }) {
+    if (!_mayNavigate || index < 0 || index >= list.length) return;
     entry ??= list[index];
     videoDetailCtr
       ..onReset()
@@ -138,6 +143,7 @@ class LocalIntroController extends CommonIntroController {
   }
 
   void jumpToCurr([_]) {
+    if (!_mayNavigate || !_currentInList) return;
     final (double offset, double remain) = calcFixedItemOffset(
       index: index.rawValue,
       itemCount: list.length,
