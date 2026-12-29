@@ -1,10 +1,10 @@
-import 'dart:async' show Timer;
 import 'dart:convert' show jsonDecode;
 import 'dart:io' show Platform;
 
 import 'package:PiliPlus/desktop/windows/web_frame.dart';
 import 'package:PiliPlus/http/browser_ua.dart';
 import 'package:PiliPlus/plugin/linux_webview.dart';
+import 'package:PiliPlus/pages/login/geetest/geetest_dialog_lifetime.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart';
@@ -46,21 +46,20 @@ class GeetestWebviewDialog extends StatefulWidget {
   }) {
     return showDialog<Map<String, dynamic>>(
       context: Get.context!,
-      builder: (context) =>
-          GeetestWebviewDialog(gt, challenge, isV4: isV4),
+      builder: (context) => GeetestWebviewDialog(gt, challenge, isV4: isV4),
     );
   }
 }
 
 class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
-  bool _done = false;
+  final _lifetime = GeetestDialogLifetime();
+  bool get _done => _lifetime.done;
   bool _loading = true;
   String? _loadError;
   String _lastStep = '';
   String _lastHost = '';
   int _injectAttempts = 0;
   DateTime _lastInjectAt = DateTime.fromMillisecondsSinceEpoch(0);
-  Timer? _pollTimer;
 
   static const _v4JsUri = 'https://static.geetest.com/v4/gt4.js';
   static const _v3JsUri =
@@ -85,7 +84,8 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
 
   // ---------- 注入脚本（iOS：真实载体 origin 就绪后 evaluateJavascript 执行） ----------
 
-  String _injectV4() => '''
+  String _injectV4() =>
+      '''
 (function(){
   if (window.__piliGt) { return; }
   var S = window.__piliGt = { step: 'inject-start', t: Date.now(), result: null, error: null };
@@ -106,7 +106,7 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
     setStep('script-onload typeof=' + (typeof initGeetest4));
     if (typeof initGeetest4 !== 'function') { fail('initGeetest4 missing'); return; }
     try {
-      initGeetest4({captchaId:'${widget.gt}', product:'bind', protocol:'https://', language:'zho', hideBar:[]}, function(c){
+      initGeetest4({captchaId:${geetestJsLiteral(widget.gt)}, product:'bind', protocol:'https://', language:'zho', hideBar:[]}, function(c){
         setStep('init-callback');
         try { c.appendTo('#cap'); } catch(e){ fail('append ' + e); return; }
         setStep('appended');
@@ -127,7 +127,8 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
 })();
 ''';
 
-  String _injectV3() => '''
+  String _injectV3() =>
+      '''
 (function(){
   if (window.__piliGt) { return; }
   var S = window.__piliGt = { step: 'inject-start', t: Date.now(), result: null, error: null };
@@ -144,7 +145,7 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
   window['geetest_' + ts] = function(d){
     setStep('config-jsonp ' + (d && d.status));
     if (!d || d.status !== 'success') { fail('config-bad ' + JSON.stringify(d || {})); return; }
-    var cfg = Object.assign({gt:'${widget.gt}', challenge:'${widget.challenge}', offline:false, new_captcha:true, product:'bind', width:'100%', https:true, protocol:'https://'}, d.data || {});
+    var cfg = Object.assign({gt:${geetestJsLiteral(widget.gt)}, challenge:${geetestJsLiteral(widget.challenge)}, offline:false, new_captcha:true, product:'bind', width:'100%', https:true, protocol:'https://'}, d.data || {});
     try {
       var obj = Geetest(cfg);
       obj.onSuccess(function(){ S.result = obj.getValidate(); setStep('success'); });
@@ -158,7 +159,7 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
   s1.onload = function(){
     setStep('fullpage-onload');
     var s2 = document.createElement('script'); s2.charset = 'UTF-8';
-    s2.src = '$_v3ConfigUri?gt=${widget.gt}&callback=geetest_' + ts;
+    s2.src = ${geetestJsLiteral(geetestConfigPrefix(_v3ConfigUri, widget.gt))} + ts;
     s2.onerror = function(){ fail('config-onerror'); };
     document.head.appendChild(s2);
     setStep('config-appended');
@@ -179,7 +180,7 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
       'window.onerror=function(m,s,l,c,e){R("jserror",String(m)+" @ "+l+":"+c);return false;};'
       'function boot(){R("log","gt4 loaded");'
       'if(typeof initGeetest4!=="function"){document.getElementById("E").textContent="验证码脚本加载失败";return;}'
-      'initGeetest4({captchaId:"$gt",product:"bind",protocol:"https://",language:"zho",hideBar:[]},function(c){'
+      'initGeetest4({captchaId:${geetestJsLiteral(gt)},product:"bind",protocol:"https://",language:"zho",hideBar:[]},function(c){'
       'c.appendTo("#cap");c.onSuccess(function(){R("success",c.getValidate());});'
       'c.onError(function(e){R("error",e);});c.onClose(function(){R("close",{});});c.showCaptcha();});}'
       '</script><script src="$_v4JsUri" onload="boot()" onerror="document.getElementById(\'E\').textContent=\'验证码脚本加载失败\'"></script>'
@@ -194,46 +195,49 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
         'var C,S,T,t;'
         'T=()=>{if(C&&S&&!t){t=Geetest(C).onSuccess(()=>R("success",t.getValidate())).onError(o=>R("error",o)).onClose(o=>R("close",o));t.onReady(()=>t.verify())}};'
         'geetest_$ts=(d)=>{if(!d||d.status!="success"){R("error",JSON.stringify(d));return};'
-        'C=Object.assign({gt:"$gt",challenge:"$challenge",offline:false,new_captcha:true,product:"bind",width:"100%",https:true,protocol:"https://"},d.data);T()};'
+        'C=Object.assign({gt:${geetestJsLiteral(gt)},challenge:${geetestJsLiteral(challenge)},offline:false,new_captcha:true,product:"bind",width:"100%",https:true,protocol:"https://"},d.data);T()};'
         'G=()=>{S=1;T()};'
         'E=()=>{document.getElementById("E").textContent="验证码加载失败";R("error","v3 script load failed")};'
         '</script>'
         '<script src="$_v3JsUri" onload="G()" onerror="E()"></script>'
-        '<script src="$_v3ConfigUri?gt=$gt&callback=geetest_$ts" onerror="E()"></script>'
+        '<script src="${geetestHtmlAttribute("${geetestConfigPrefix(_v3ConfigUri, gt)}$ts")}" onerror="E()"></script>'
         '</body></html>';
   }
 
-  Future<void> _inject(InAppWebViewController ctr, String how) async {
-    if (_done) return;
+  Future<void> _inject(
+    InAppWebViewController ctr,
+    bool Function() current,
+  ) async {
+    if (_done || !mounted || !current()) return;
     _injectAttempts++;
     _lastInjectAt = DateTime.now();
     try {
       await ctr.evaluateJavascript(
         source: widget.isV4 ? _injectV4() : _injectV3(),
       );
-    } catch (e) {
+    } catch (_) {
+      // A retired browser can fail an in-flight injection.
     }
   }
 
-  void _startPolling(InAppWebViewController ctr) {
-    _pollTimer?.cancel();
-    _pollTimer = Timer.periodic(
-      const Duration(milliseconds: 250),
-      (_) => _probe(ctr),
+  bool Function() _startPolling(InAppWebViewController ctr) {
+    _lastHost = '';
+    _lastStep = '';
+    _injectAttempts = 0;
+    _lastInjectAt = DateTime.fromMillisecondsSinceEpoch(0);
+    return _lifetime.start(
+      probe: (current) => _probe(ctr, current),
+      fallback: (current) async {
+        if (!mounted || !current()) return;
+        if (_lastHost != 'passport.bilibili.com') {
+          await ctr.loadUrl(
+            urlRequest: URLRequest(
+              url: WebUri('https://passport.bilibili.com/'),
+            ),
+          );
+        }
+      },
     );
-    Timer(const Duration(seconds: 5), () {
-      if (_done) return;
-      if (_lastHost != 'passport.bilibili.com') {
-        ctr.loadUrl(
-          urlRequest: URLRequest(url: WebUri('https://passport.bilibili.com/')),
-        );
-      }
-    });
-    Timer(const Duration(seconds: 12), () {
-      if (_done) return;
-      if (_lastHost != 'passport.bilibili.com') {
-      }
-    });
   }
 
   void _setLoading(bool loading) {
@@ -246,13 +250,17 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
     setState(() => _loadError = message);
   }
 
-  Future<void> _probe(InAppWebViewController ctr) async {
-    if (_done || !mounted) return;
+  Future<void> _probe(
+    InAppWebViewController ctr,
+    bool Function() current,
+  ) async {
+    if (_done || !mounted || !current()) return;
     String? raw;
     try {
       final dynamic r = await ctr.evaluateJavascript(source: _probeJs);
       if (r is String) raw = r;
     } catch (_) {}
+    if (_done || !mounted || !current()) return;
     if (raw == null || raw.isEmpty || raw == 'null') return;
     dynamic state;
     try {
@@ -263,11 +271,15 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
     if (state is! Map) return;
 
     final String host = '${state['host']}';
-    final String href = '${state['href']}';
-    if (host != _lastHost) {
-      _lastHost = host;
-    }
+    final href = Uri.tryParse('${state['href']}');
+    final trusted =
+        host == 'passport.bilibili.com' &&
+        href?.scheme == 'https' &&
+        href?.host == 'passport.bilibili.com';
+    _lastHost = trusted ? host : '';
 
+    // The external provider result belongs to the verified carrier origin.
+    if (!trusted) return;
     final dynamic gt = state['gt'];
     if (gt is Map) {
       final String step = '${gt['step']}';
@@ -297,28 +309,49 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
     if (host == 'passport.bilibili.com' && _injectAttempts < 6 && !_done) {
       if (DateTime.now().difference(_lastInjectAt) >
           const Duration(milliseconds: 500)) {
-        _inject(ctr, 'originGate');
+        await _inject(ctr, current);
       }
     }
   }
 
+  Future<bool> _acceptBrowserMessage(
+    InAppWebViewController ctr,
+    bool Function() current,
+  ) async {
+    if (!mounted || !current()) return false;
+    try {
+      final url = await ctr.getUrl();
+      final origin = Uri.tryParse(url?.toString() ?? '');
+      return mounted &&
+          current() &&
+          origin?.scheme == 'https' &&
+          origin?.host == 'passport.bilibili.com';
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _finish(Map<String, dynamic>? result) {
-    if (_done) return;
-    _done = true;
-    _pollTimer?.cancel();
-    if (!mounted) return;
-    Get.back(result: result);
+    if (!_lifetime.finish() || !mounted) return;
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive) return;
+    final navigator = Navigator.of(context);
+    if (route.isCurrent) {
+      navigator.pop(result);
+    } else {
+      // Retire the dialog itself, rather than a newer route above it.
+      navigator.removeRoute(route, result);
+    }
   }
 
   @override
   void dispose() {
-    _pollTimer?.cancel();
+    _lifetime.finish();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-
     if (Platform.isLinux) {
       final html = widget.isV4
           ? _htmlV4(widget.gt)
@@ -338,14 +371,15 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
                 final dataStr = msgStr.substring("success:".length);
                 try {
                   final data = jsonDecode(dataStr);
-                  Get.back(result: data);
-                } catch (e) {
+                  if (data is Map<String, dynamic>) _finish(data);
+                } catch (_) {
+                  // Ignore invalid provider payloads rather than close the dialog.
                 }
               } else if (msgStr.startsWith("error:")) {
               } else if (msgStr.startsWith("jserror:")) {
               } else if (msgStr.startsWith("log:")) {
               } else if (msgStr.startsWith('close:')) {
-                Get.back();
+                _finish(null);
               }
             },
           ),
@@ -400,11 +434,12 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
             pageZoom: 1,
           ),
           onWebViewCreated: (ctr) {
-            _startPolling(ctr);
+            final current = _startPolling(ctr);
             ctr
               ..addJavaScriptHandler(
                 handlerName: 'success',
-                callback: (args) {
+                callback: (args) async {
+                  if (!await _acceptBrowserMessage(ctr, current)) return;
                   if (args.isNotEmpty) {
                     if (args[0] case Map<String, dynamic> data) {
                       _finish(data);
@@ -415,7 +450,11 @@ class _GeetestWebviewDialogState extends State<GeetestWebviewDialog> {
               )
               ..addJavaScriptHandler(
                 handlerName: 'close',
-                callback: (args) => _finish(null),
+                callback: (args) async {
+                  if (await _acceptBrowserMessage(ctr, current)) {
+                    _finish(null);
+                  }
+                },
               );
           },
         ),
