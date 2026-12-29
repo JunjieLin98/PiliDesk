@@ -121,11 +121,23 @@ jobs:
           Write-Host 'Toolchain provenance (technical metadata only; Visual Studio / runner licensing is unassessed):'
           Get-Content -LiteralPath $provPath -Raw | Write-Host
       - name: Seal qualification package for maintainer review
+        id: seal_qualification
         env:
           PILIDESK_REVIEW_CERT: ${{ inputs.qualification_recipient }}
-        run: ./tool/windows_qualification.ps1 -RecipientBase64 "$env:PILIDESK_REVIEW_CERT"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./tool/windows_qualification.ps1 -RecipientBase64 "$env:PILIDESK_REVIEW_CERT"
+          if ([string]::IsNullOrWhiteSpace($env:PILIDESK_REVIEW_CERT)) {
+            'sealed=false' | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          } else {
+            if (!(Test-Path -LiteralPath 'dist/PiliDesk-qualification.cms' -PathType Leaf) -or
+                !(Test-Path -LiteralPath 'dist/PiliDesk-qualification.cms.sha256' -PathType Leaf)) {
+              throw 'The expected encrypted qualification envelope is missing.'
+            }
+            'sealed=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          }
       - name: Keep encrypted qualification artifact
-        if: ${{ inputs.qualification_recipient != '' }}
+        if: ${{ steps.seal_qualification.outputs.sealed == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PiliDesk-Windows-x64-encrypted

@@ -1,5 +1,6 @@
 """Exercise the Windows distribution path gate without a Flutter install."""
 from pathlib import Path
+import hashlib
 import sys
 import unittest
 
@@ -23,9 +24,17 @@ class PathTests(unittest.TestCase):
 
     def test_only_pinned_angle_source_prefix_is_expected(self):
         line = b"P:\\src\\src\\angle-native\\src\\libANGLE\\renderer.cpp"
-        self.assertFalse(path_leak("libGLESv2.dll", line))
-        self.assertTrue(path_leak("libGLESv2.dll", line + b"\x00Z:\\work\\app\\project.cpp"))
-        self.assertTrue(path_leak("another.dll", line))
+        pinned = hashlib.sha256(line).hexdigest()
+        self.assertTrue(path_leak("libGLESv2.dll", line))
+        self.assertFalse(path_leak("libGLESv2.dll", line, angle_sha256=pinned))
+        self.assertFalse(path_leak("libglesv2.DLL", line, angle_sha256=pinned))
+        changed = line + b"\x00Z:\\work\\app\\project.cpp"
+        self.assertTrue(path_leak("libGLESv2.dll", changed, angle_sha256=pinned))
+        self.assertTrue(path_leak("libGLESv2.dll", changed,
+                                  angle_sha256=hashlib.sha256(changed).hexdigest()))
+        self.assertTrue(path_leak("nested/libGLESv2.dll", line, angle_sha256=pinned))
+        self.assertTrue(path_leak("another.dll", line, angle_sha256=pinned))
+
 
 
 if __name__ == "__main__":

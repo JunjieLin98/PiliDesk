@@ -27,6 +27,37 @@ class ReleaseWorkflowGate(unittest.TestCase):
                 for action in re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*([^\s#]+)", text):
                     self.assertRegex(action, r"^[\w.-]+/[\w./-]+@[0-9a-f]{40}$")
 
+    def test_whitespace_recipient_cannot_trigger_upload_of_absent_envelope(self):
+        text = (ACTIVE / "win_x64.yml").read_text(encoding="utf-8")
+        self.assertIn("id: seal_qualification", text)
+        self.assertIn("[string]::IsNullOrWhiteSpace($env:PILIDESK_REVIEW_CERT)", text)
+        self.assertIn("if: ${{ steps.seal_qualification.outputs.sealed == 'true' }}", text)
+        self.assertNotIn("if: ${{ inputs.qualification_recipient != '' }}", text)
+        self.assertIn("if-no-files-found: error", text)
+
+    def test_flutter_archive_requires_verified_staging_and_https_redirects(self):
+        text = (ROOT / "tool/windows.ps1").read_text(encoding="utf-8")
+        self.assertIn("Get-PiliVerifiedArchive", text)
+        self.assertIn("--proto-redir '=https'", text)
+        self.assertNotIn("--continue-at -", text)
+        self.assertTrue((ROOT / "tool/windows_verified_download.ps1").is_file())
+
+    def test_inno_deprecation_is_removed_without_widening_architecture(self):
+        text = (ROOT / "windows/packaging/exe/inno_setup.iss").read_text(encoding="utf-8-sig")
+        for option in ["ArchitecturesAllowed", "ArchitecturesInstallIn64BitMode"]:
+            self.assertRegex(text, r"(?m)^" + option + "=x64os$")
+            self.assertNotRegex(text, r"(?m)^" + option + "=x64(?:compatible)?$")
+
+    def test_harness_material_ui_pin_is_derived_from_root_lock(self):
+        text = (ROOT / "tool/windows_widgets.ps1").read_text(encoding="utf-8")
+        self.assertIn("pubspec.lock", text)
+        self.assertIn("$materialUiVersion", text)
+        self.assertNotIn("material_ui: 1.14.0", text)
+        self.assertIn("flutter_smart_dialog:", text)
+        self.assertIn("dialogPackageUri", text)
+        self.assertIn("windows_shortcut_modal_test.dart", text)
+        self.assertIn("Different package:", text)
+
 
 if __name__ == "__main__":
     unittest.main()

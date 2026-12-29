@@ -23,6 +23,7 @@ if ($Task -in 'Check', 'Build', 'Package', 'Prepare') {
         if ($LASTEXITCODE) { throw 'Windows pinned build input regression failed' }
         & ./test/windows/release_gate_test.ps1
         & ./test/windows/final_import_gate_test.ps1
+        & ./test/windows/verified_download_test.ps1
         & python -B ./test/windows/attribution_gate.py
         if ($LASTEXITCODE) { throw 'Windows attribution regression failed' }
         return
@@ -95,14 +96,39 @@ if ($Task -eq 'Setup' -and !(Test-Path $flutter)) {
     if (Test-Path $env:FLUTTER_ROOT) { throw 'Incomplete SDK directory. Inspect it before retrying.' }
     $archive = "flutter_windows_$version-stable.zip"
     $zip = Join-Path $local $archive
-    if (!(Test-Path $zip) -or (Get-FileHash $zip).Hash -ne $sha256) {
-        # Limit local downloads to avoid monopolizing the owner's connection.
-        # GitHub-hosted jobs have a dedicated runner and may fetch faster.
-        $downloadRate = if ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted') { '24M' } else { '3M' }
-        Invoke-PiliCommand curl.exe --limit-rate $downloadRate --fail --location --proto '=https' --retry 2 --continue-at - --output $zip "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/$archive"
+    . (Join-Path $PSScriptRoot 'windows_verified_download.ps1')
+    # Limit local downloads to avoid monopolizing the owner's connection.
+    $downloadRate = if ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted') { '24M' } else { '3M' }
+    Get-PiliVerifiedArchive -Destination $zip -ExpectedSha256 $sha256 -Fetch {
+        param($candidate)
+        Invoke-PiliCommand curl.exe --limit-rate $downloadRate --fail --location --proto '=https' --proto-redir '=https' --retry 2 --output $candidate "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/$archive"
     }
-    if ((Get-FileHash $zip).Hash -ne $sha256) { throw "Invalid archive. Inspect $zip before retrying." }
-    Invoke-PiliCommand tar.exe -xf $zip -C $local
+    # Extract in a unique owned directory; never publish a half-extracted SDK.
+    $stage = Join-Path $local ('flutter-stage-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    try {
+        Invoke-PiliCommand tar.exe -xf $zip -C $stage
+        $stagedSdk = Join-Path $stage 'flutter'
+        if (!(Test-Path -LiteralPath (Join-Path $stagedSdk 'bin/flutter.bat') -PathType Leaf)) {
+            throw 'The verified Flutter archive has no expected SDK entry point.'
+        }
+        if ((git -C $stagedSdk rev-parse HEAD) -ne $commit -or $LASTEXITCODE) {
+            throw 'Unexpected staged Flutter SDK revision.'
+        }
+        [IO.Directory]::Move($stagedSdk, $env:FLUTTER_ROOT)
+    } finally {
+        $localRoot = [IO.Path]::GetFullPath($local).TrimEnd([IO.Path]::DirectorySeparatorChar) + [IO.Path]::DirectorySeparatorChar
+        $stagePath = [IO.Path]::GetFullPath($stage)
+        if (!$stagePath.StartsWith($localRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Unexpected SDK staging cleanup boundary.'
+        }
+        if (Test-Path -LiteralPath $stagePath -PathType Container) {
+            if ((Get-Item -LiteralPath $stagePath).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+                throw 'Unexpected SDK staging reparse point.'
+            }
+            Remove-Item -LiteralPath $stagePath -Recurse -Force
+        }
+    }
 }
 if (!(Test-Path $flutter)) { throw 'Run pwsh -File tool/windows.ps1 Setup first.' }
 if ((git -C $env:FLUTTER_ROOT rev-parse HEAD) -ne $commit) { throw 'Unexpected Flutter SDK revision.' }
