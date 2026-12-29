@@ -1802,6 +1802,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   bool _isCloseAll = false;
+  bool _isDisposed = false;
   bool get isCloseAll => _isCloseAll;
 
   Future<void>? resetScreenRotation() {
@@ -1813,6 +1814,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void onCloseAll() {
+    if (_isDisposed || _isCloseAll || !identical(_instance, this)) return;
     _isCloseAll = true;
     if (PlatformUtils.isDesktop) exitDesktopFullScreen();
     dispose();
@@ -1820,6 +1822,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void dispose() {
+    if (_isDisposed || !identical(_instance, this)) return;
     // 每次减1，最后销毁
     resetScreenRotation();
     cancelLongPressTimer();
@@ -1829,6 +1832,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return;
     }
 
+    // Only the final owner release retires this singleton.
+    _isDisposed = true;
     _playerCount = 0;
     if (removeSafeArea) {
       showSystemBar();
@@ -1878,8 +1883,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     });
     _videoPlayerController = null;
     _videoController = null;
-    _instance = null;
-    videoPlayerServiceHandler?.clear();
+    if (identical(_instance, this)) {
+      _instance = null;
+      videoPlayerServiceHandler?.clear();
+    }
   }
 
   static void updatePlayCount() {
