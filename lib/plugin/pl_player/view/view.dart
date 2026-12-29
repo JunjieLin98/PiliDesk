@@ -52,6 +52,7 @@ import 'package:PiliPlus/plugin/pl_player/widgets/desktop_header.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/forward_seek.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/mpv_convert_webp.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/play_pause_btn.dart';
+import 'package:PiliPlus/plugin/pl_player/widgets/player_transform_reset.dart';
 import 'package:PiliPlus/plugin/pl_player/widgets/simple_video_texture.dart';
 import 'package:PiliPlus/utils/android/bindings.g.dart';
 import 'package:PiliPlus/utils/cache_manager.dart';
@@ -246,6 +247,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     );
 
     _transformationController = TransformationController();
+    _transformReset = PlayerTransformReset(this, _transformationController);
 
     videoController = plPlayerController.videoController!;
 
@@ -377,8 +379,11 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
     _doubleTapGestureRecognizer.dispose();
     _scaleGestureRecognizer.dispose();
     _brightnessListener?.cancel();
+    _brightnessTimer?.cancel();
+    _brightnessTimer = null;
     _resetSubPaddingIfNeeded();
     _controlsListener?.cancel();
+    _transformReset.dispose();
     _transformationController.dispose();
     _removeDmAction();
     if (PlatformUtils.isMobile) {
@@ -820,6 +825,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   bool get isFullScreen => plPlayerController.isFullScreen.value;
 
   late final TransformationController _transformationController;
+  late final PlayerTransformReset _transformReset;
 
   late ColorScheme colorScheme;
 
@@ -838,18 +844,22 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onPanStart(ScaleStartDetails details) {
+    _transformReset.cancel();
     _gestureType = null;
     _initialFocalPoint = details.localFocalPoint;
   }
 
   void _onScaleUpdate(double scale) {
+    _transformReset.cancel();
     showRestoreScaleBtn.value = scale != 1.0;
   }
 
   late num _seekLevel;
-  void _onHorizontalDragStart() {
+  bool _onHorizontalDragStart() {
+    if (plPlayerController.isLive) return false;
     _seekLevel = plPlayerController.sliderScale / maxWidth;
     plPlayerController.onSeekStart(plPlayerController.position.value);
+    return plPlayerController.isSeeking.value;
   }
 
   void _onHorizontalDragUpdate(double dx) {
@@ -872,6 +882,12 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
   }
 
   void _onHorizontalDragEnd() {
+    if (plPlayerController.isLive) {
+      plPlayerController
+        ..seekToPos = null
+        ..onSeekEnd();
+      return;
+    }
     if (plPlayerController.seekToPos case final seekToPos?) {
       feedBack();
       plPlayerController
@@ -912,8 +928,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
         _topDy = size.height * _kDismissGestureHRatio;
         _topLeftDx = size.width * _kDismissGestureHRatio;
         _topRightRx = size.width - _topLeftDx;
-        _onHorizontalDragStart();
-        _gestureType = .horizontal;
+        if (_onHorizontalDragStart()) {
+          _gestureType = .horizontal;
+        }
       } else if (dy > 3 * dx) {
         if (!plPlayerController.enableSlideVolumeBrightness &&
             !plPlayerController.enableSlideFS) {
@@ -1214,8 +1231,9 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
       final dx = pan.dx.abs();
       final dy = pan.dy.abs();
       if (dx > 3 * dy) {
-        _onHorizontalDragStart();
-        _gestureType = .horizontal;
+        if (_onHorizontalDragStart()) {
+          _gestureType = .horizontal;
+        }
       } else if (dy > 3 * dx) {
         _setVolumeGesture();
       }
@@ -1608,25 +1626,7 @@ class _PLVideoPlayerState extends State<PLVideoPlayer>
                       ),
                       onPressed: () async {
                         showRestoreScaleBtn.value = false;
-                        final animController = AnimationController(
-                          vsync: this,
-                          duration: const Duration(milliseconds: 255),
-                        );
-                        final anim = animController.drive(
-                          Matrix4Tween(
-                            begin: _transformationController.value,
-                            end: Matrix4.identity(),
-                          ).chain(CurveTween(curve: Curves.easeOut)),
-                        );
-                        void listener() {
-                          _transformationController.value = anim.value;
-                        }
-
-                        animController.addListener(listener);
-                        await animController.forward(from: 0);
-                        animController
-                          ..removeListener(listener)
-                          ..dispose();
+                        await _transformReset.reset();
                       },
                       child: const Text('还原屏幕'),
                     ),

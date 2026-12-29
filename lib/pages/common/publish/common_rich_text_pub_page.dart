@@ -380,7 +380,10 @@ abstract class CommonRichTextPubPageState<T extends CommonRichTextPubPage>
       TextEditingDelta delta;
 
       if (selection.isCollapsed) {
-        if (type == .at && fromClick == false) {
+        if (type == .at &&
+            fromClick == false &&
+            selection.start > 0 &&
+            oldValue.text[selection.start - 1] == '@') {
           delta = RichTextEditingDeltaReplacement(
             oldText: oldValue.text,
             replacementText: text,

@@ -226,4 +226,11 @@ void main() {
     expect(controller.isSeeking.value, isFalse);
     expect(native.state.rate, normal);
   });
+  test('live playback cannot enter seeking state', () {
+    controller.isLive = true;
+    controller.seekPosition.value = 7;
+    controller.onSeekStart(11);
+    expect(controller.isSeeking.value, isFalse);
+    expect(controller.seekPosition.value, 7);
+  });
 }

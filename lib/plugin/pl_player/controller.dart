@@ -1406,6 +1406,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void onSeekStart(int seekFrom) {
+    if (isLive) return;
     seekPosition.value = seekFrom;
     isSeeking.value = true;
   }

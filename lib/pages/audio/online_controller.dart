@@ -1,11 +1,12 @@
 import 'package:PiliPlus/common/widgets/dialog/simple_dialog_option.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:PiliPlus/grpc/audio.dart';
 import 'package:PiliPlus/grpc/bilibili/app/listener/v1.pb.dart'
     show
         DetailItem,
         PlayURLResp,
         PlaylistSource,
-        PlayInfo,
+        PlaylistResp,
         ListOrder,
         DashItem,
         ResponseUrl;
@@ -52,15 +53,29 @@ class OnlineAudioController extends GetxController
   Int64? extraId;
   late final PlaylistSource from;
   @override
-  late final bool isUgc = itemType == 1;
+  bool get isUgc => itemType == 1;
 
   late int cacheAudioQa;
+  int _playUrlEpoch = 0;
+  int? _pendingPlayUrlEpoch;
 
   @override
   late final isLogin = Accounts.main.isLogin;
 
   String? _prev;
   String? _next;
+  int _listEpoch = 0;
+  bool _loadingInitialList = false;
+  final _pageRequests = <(int, bool, String)>{};
+
+  String? _cursor(String value, {required bool reached}) =>
+      reached || value.trim().isEmpty ? null : value;
+
+  bool _sameItem(DetailItem a, DetailItem b) =>
+      a.item.oid == b.item.oid &&
+      a.item.itemType == b.item.itemType &&
+      listEquals(a.item.subId, b.item.subId);
+
   bool get reachStart => _prev == null;
 
   ListOrder order = .ORDER_NORMAL;
@@ -81,6 +96,8 @@ class OnlineAudioController extends GetxController
     }
 
     _queryPlayList(isInit: true);
+    cacheAudioQa = Pref.defaultAudioQa;
+    final initialEpoch = _playUrlEpoch;
 
     final String? audioUrl = args['audioUrl'];
     final hasAudioUrl = audioUrl != null;
@@ -89,8 +106,9 @@ class OnlineAudioController extends GetxController
       onOpenMedia(audioUrl, grpc: args['grpc'] ?? false);
     }
     ConnectivityUtils.isWiFi.then((isWiFi) {
+      if (isClosed) return;
       cacheAudioQa = isWiFi ? Pref.defaultAudioQa : Pref.defaultAudioQaCellular;
-      if (!hasAudioUrl) {
+      if (!hasAudioUrl && initialEpoch == _playUrlEpoch) {
         _queryPlayUrl();
       }
     });
@@ -109,53 +127,109 @@ class OnlineAudioController extends GetxController
     );
   }
 
+  Future<LoadingState<PlaylistResp>> fetchAudioPlayList({
+    required Int64 id,
+    Int64? oid,
+    List<Int64>? subId,
+    int? itemType,
+    PlaylistSource? from,
+    String? next,
+    Int64? extraId,
+    required ListOrder order,
+  }) => AudioGrpc.audioPlayList(
+    id: id,
+    oid: oid,
+    subId: subId,
+    itemType: itemType,
+    from: from,
+    next: next,
+    extraId: extraId,
+    order: order,
+  );
+
   Future<void> _queryPlayList({
     bool isInit = false,
     bool isLoadPrev = false,
     bool isLoadNext = false,
   }) async {
-    final res = await AudioGrpc.audioPlayList(
-      id: id,
-      oid: isInit ? oid : null,
-      subId: isInit ? subId : null,
-      itemType: isInit ? itemType : null,
-      from: isInit ? from : null,
-      next: isLoadPrev
-          ? _prev
-          : isLoadNext
-          ? _next
-          : null,
-      extraId: extraId,
-      order: order,
-    );
-    if (res case Success(:final response)) {
-      if (isInit) {
-        late final paginationReply = response.paginationReply;
-        _prev = response.reachStart ? null : paginationReply.prev;
-        _next = response.reachEnd ? null : paginationReply.next;
-        final index = response.list.indexWhere((e) => e.item.oid == oid);
-        if (index != -1) {
-          this.index = index;
-          playlist = response.list;
-          updateCurrItem(response.list[index]);
-          if (response.list.length > 1) {
-            updatePlaybackState();
+    if (isClosed) return;
+    if (isInit) {
+      ++_listEpoch;
+      _loadingInitialList = true;
+      _prev = _next = null;
+    } else if (_loadingInitialList || playlist == null || index == null) {
+      return;
+    }
+    final epoch = _listEpoch;
+    final requestedOrder = order;
+    final oldList = playlist;
+    final cursor = isLoadPrev
+        ? _prev
+        : isLoadNext
+        ? _next
+        : null;
+    final requestKey = cursor == null ? null : (epoch, isLoadPrev, cursor);
+    if (!isInit && (requestKey == null || !_pageRequests.add(requestKey))) {
+      return;
+    }
+    try {
+      final res = await fetchAudioPlayList(
+        id: id,
+        oid: isInit ? oid : null,
+        subId: isInit ? List<Int64>.of(subId) : null,
+        itemType: isInit ? itemType : null,
+        from: isInit ? from : null,
+        next: cursor,
+        extraId: extraId,
+        order: requestedOrder,
+      );
+      if (isClosed || epoch != _listEpoch || requestedOrder != order) return;
+      if (!isInit &&
+          (!identical(playlist, oldList) ||
+              cursor != (isLoadPrev ? _prev : _next))) {
+        return;
+      }
+      if (res case Success(:final response)) {
+        final pagination = response.paginationReply;
+        if (isInit) {
+          final selected = response.list.indexWhere(
+            (entry) => entry.item.oid == oid && entry.item.itemType == itemType,
+          );
+          if (selected < 0) return;
+          _prev = _cursor(pagination.prev, reached: response.reachStart);
+          _next = _cursor(pagination.next, reached: response.reachEnd);
+          index = selected;
+          playlist = List<DetailItem>.of(response.list);
+          updateCurrItem(playlist![selected]);
+          if (playlist!.length > 1) updatePlaybackState();
+        } else {
+          final list = playlist!;
+          final incoming = <DetailItem>[];
+          for (final entry in response.list) {
+            if (!list.any((old) => _sameItem(old, entry)) &&
+                !incoming.any((old) => _sameItem(old, entry))) {
+              incoming.add(entry);
+            }
+          }
+          if (isLoadPrev) {
+            final next = _cursor(pagination.prev, reached: response.reachStart);
+            _prev = next == cursor ? null : next;
+            if (incoming.isNotEmpty) {
+              index += incoming.length;
+              list.insertAll(0, incoming);
+            }
+          } else if (isLoadNext) {
+            final next = _cursor(pagination.next, reached: response.reachEnd);
+            _next = next == cursor ? null : next;
+            if (incoming.isNotEmpty) list.addAll(incoming);
           }
         }
-      } else if (isLoadPrev) {
-        _prev = response.reachStart ? null : response.paginationReply.prev;
-        if (response.list.isNotEmpty) {
-          index += response.list.length;
-          playlist?.insertAll(0, response.list);
-        }
-      } else if (isLoadNext) {
-        _next = response.reachEnd ? null : response.paginationReply.next;
-        if (response.list.isNotEmpty) {
-          playlist?.addAll(response.list);
-        }
+      } else {
+        res.toast();
       }
-    } else {
-      res.toast();
+    } finally {
+      if (requestKey != null) _pageRequests.remove(requestKey);
+      if (isInit && epoch == _listEpoch) _loadingInitialList = false;
     }
   }
 
@@ -170,45 +244,81 @@ class OnlineAudioController extends GetxController
     }
   }
 
-  Future<bool> _queryPlayUrl() async {
-    _querySponsorBlock();
-    final res = await AudioGrpc.audioPlayUrl(
-      itemType: itemType,
-      oid: oid,
-      subId: subId,
-    );
-    if (res case Success(:final response)) {
-      _onPlay(response);
-      return true;
-    } else {
+  Future<LoadingState<PlayURLResp>> fetchAudioPlayUrl({
+    required int itemType,
+    required Int64 oid,
+    required List<Int64> subId,
+  }) => AudioGrpc.audioPlayUrl(itemType: itemType, oid: oid, subId: subId);
+
+  Future<bool> _queryPlayUrl({
+    int? requestedType,
+    Int64? requestedOid,
+    List<Int64>? requestedSubIds,
+    bool Function()? stillValid,
+    void Function()? onAccepted,
+  }) async {
+    if (isClosed) return false;
+    final epoch = ++_playUrlEpoch;
+    _pendingPlayUrlEpoch = epoch;
+    final previousType = itemType;
+    final previousOid = oid;
+    final previousSubIds = List<Int64>.of(subId);
+    final targetType = requestedType ?? previousType;
+    final targetOid = requestedOid ?? previousOid;
+    final targetSubIds = List<Int64>.of(requestedSubIds ?? previousSubIds);
+    try {
+      final res = await fetchAudioPlayUrl(
+        itemType: targetType,
+        oid: targetOid,
+        subId: targetSubIds,
+      );
+      if (isClosed ||
+          epoch != _playUrlEpoch ||
+          itemType != previousType ||
+          oid != previousOid ||
+          !listEquals(subId, previousSubIds) ||
+          stillValid?.call() == false) {
+        return false;
+      }
+      if (res case Success(:final response)) {
+        final source = _resolveAudioUrl(response);
+        if (source == null) return false;
+        // Do not publish a provisional selection before its URL is valid.
+        itemType = targetType;
+        oid = targetOid;
+        subId = targetSubIds;
+        onAccepted?.call();
+        _querySponsorBlock();
+        position.value = 0;
+        onOpenMedia(source);
+        return true;
+      }
       res.toast();
       return false;
+    } finally {
+      if (_pendingPlayUrlEpoch == epoch) _pendingPlayUrlEpoch = null;
     }
   }
 
-  void _onPlay(PlayURLResp data) {
-    final PlayInfo? playInfo = data.playerInfo.values.firstOrNull;
-    if (playInfo != null) {
-      if (playInfo.hasPlayDash()) {
-        final playDash = playInfo.playDash;
-        final audios = playDash.audio;
-        if (audios.isEmpty) {
-          return;
-        }
-        position.value = 0;
-        final audio = audios.findTargetMedia((e) => e.id, cacheAudioQa);
-        onOpenMedia(VideoUtils.getCdnUrl(audio.playUrls));
-      } else if (playInfo.hasPlayUrl()) {
-        final playUrl = playInfo.playUrl;
-        final durls = playUrl.durl;
-        if (durls.isEmpty) {
-          return;
-        }
-        final durl = durls.first;
-        position.value = 0;
-        onOpenMedia(VideoUtils.getCdnUrl(durl.playUrls));
-      }
+  String? _resolveAudioUrl(PlayURLResp data) {
+    final playInfo = data.playerInfo.values.firstOrNull;
+    if (playInfo == null) return null;
+    Iterable<String> urls;
+    if (playInfo.hasPlayDash()) {
+      final audios = playInfo.playDash.audio;
+      if (audios.isEmpty) return null;
+      urls = audios.findTargetMedia((e) => e.id, cacheAudioQa).playUrls;
+    } else if (playInfo.hasPlayUrl()) {
+      final durls = playInfo.playUrl.durl;
+      if (durls.isEmpty) return null;
+      urls = durls.first.playUrls;
+    } else {
+      return null;
     }
+    final validUrls = urls.where((url) => url.trim().isNotEmpty).toList();
+    if (validUrls.isEmpty) return null;
+    final source = VideoUtils.getCdnUrl(validUrls);
+    return source.isEmpty ? null : source;
   }
 
   @override
@@ -446,13 +556,15 @@ class OnlineAudioController extends GetxController
         final nextIndex = parts.indexWhere((e) => e.subId == subId) + 1;
         if (nextIndex != 0 && nextIndex < parts.length) {
           final nextPart = parts[nextIndex];
-          oid = nextPart.oid;
-          this.subId = [nextPart.subId];
-          _queryPlayUrl().then((res) {
-            if (res) {
+          final item = audioItem.rawValue;
+          _queryPlayUrl(
+            requestedOid: nextPart.oid,
+            requestedSubIds: [nextPart.subId],
+            stillValid: () => identical(audioItem.rawValue, item),
+            onAccepted: () {
               videoDetailController = null;
-            }
-          });
+            },
+          );
           return true;
         }
       }
@@ -472,21 +584,39 @@ class OnlineAudioController extends GetxController
 
   @override
   void playIndex(int index, {List<Int64>? subId}) {
-    if (index == this.index && subId == null) return;
-    this.index = index;
-    final audioItem = playlist![index];
+    if (isClosed) return;
+    if (index == this.index && subId == null && player != null) {
+      if (_pendingPlayUrlEpoch != null) {
+        ++_playUrlEpoch;
+        _pendingPlayUrlEpoch = null;
+      }
+      return;
+    }
+    final list = playlist;
+    if (list == null || index < 0 || index >= list.length) return;
+    final audioItem = list[index];
     final item = audioItem.item;
-    oid = item.oid;
-    this.subId =
+    final nextSubIds =
         subId ??
-        (item.subId.isNotEmpty ? item.subId : [audioItem.parts.first.subId]);
-    itemType = item.itemType;
-    _queryPlayUrl().then((res) {
-      if (res) {
+        (item.subId.isNotEmpty
+            ? item.subId
+            : audioItem.parts.isNotEmpty
+            ? [audioItem.parts.first.subId]
+            : const <Int64>[]);
+    if (nextSubIds.isEmpty) return;
+    int targetIndex() =>
+        list.indexWhere((entry) => identical(entry, audioItem));
+    _queryPlayUrl(
+      requestedType: item.itemType,
+      requestedOid: item.oid,
+      requestedSubIds: nextSubIds,
+      stillValid: () => identical(playlist, list) && targetIndex() >= 0,
+      onAccepted: () {
+        this.index = targetIndex();
         videoDetailController = null;
         updateCurrItem(audioItem);
-      }
-    });
+      },
+    );
   }
 
   @override
@@ -503,20 +633,22 @@ class OnlineAudioController extends GetxController
   }
 
   Future<void> loadPrev(BuildContext context) async {
-    if (_prev == null) return;
-    final length = playlist!.length;
+    final list = playlist;
+    if (isClosed || _prev == null || list == null) return;
+    final length = list.length;
     await _queryPlayList(isLoadPrev: true);
-    if (length != playlist!.length) {
+    if (!isClosed && identical(playlist, list) && length != list.length) {
       // ignore: use_build_context_synchronously
       context.refresh();
     }
   }
 
   Future<void> loadNext(BuildContext context) async {
-    if (_next == null) return;
-    final length = playlist!.length;
+    final list = playlist;
+    if (isClosed || _next == null || list == null) return;
+    final length = list.length;
     await _queryPlayList(isLoadNext: true);
-    if (length != playlist!.length) {
+    if (!isClosed && identical(playlist, list) && length != list.length) {
       // ignore: use_build_context_synchronously
       context.refresh();
     }

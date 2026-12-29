@@ -90,7 +90,8 @@ class PgcIntroController extends CommonIntroController {
 
     super.onInit();
 
-    seasonIndex = pgcItem.seasons?.indexWhere((e) => e.seasonId == seasonId) ?? 0;
+    seasonIndex =
+        pgcItem.seasons?.indexWhere((e) => e.seasonId == seasonId) ?? 0;
     _updateEpisodeIndex(cid.value);
 
     _onGetPgcInfo();
@@ -303,6 +304,7 @@ class PgcIntroController extends CommonIntroController {
         ..plPlayerController.pause()
         ..onReset()
         ..epId = epId
+        ..seasonId = seasonId
         ..bvid = bvid
         ..aid = aid
         ..cid.value = cid
@@ -528,24 +530,56 @@ class PgcIntroController extends CommonIntroController {
   bool _changingSeason = false;
   bool get changingSeason => _changingSeason;
 
+  Future<LoadingState<PgcInfoModel>> fetchSeasonInfo(int seasonId, int epId) =>
+      SearchHttp.pgcInfo(seasonId: seasonId, epId: epId);
+
   Future<bool> changeSeason(int seasonId, int seasonIndex) async {
-    if (_changingSeason) return false;
+    if (_changingSeason || isClosed) return false;
+    final previousSeason = this.seasonId;
+    final previousEpisode = epId;
     _changingSeason = true;
     SmartDialog.showLoading();
     try {
-      final res = await SearchHttp.pgcInfo(seasonId: seasonId, epId: epId);
+      final res = await fetchSeasonInfo(seasonId, previousEpisode);
+      if (isClosed ||
+          this.seasonId != previousSeason ||
+          epId != previousEpisode) {
+        return false;
+      }
       if (res case Success(:final response)) {
         final (EpisodeItem? episode, int? sectionIndex) = response
             .findEpisode();
         if (episode != null) {
+          final previousItem = pgcItem;
+          final previousSeasonIndex = this.seasonIndex;
+          final previousSectionIndex = this.sectionIndex;
           pgcItem = response;
           this.seasonId = seasonId;
           this.seasonIndex = seasonIndex;
           this.sectionIndex = sectionIndex ?? 0;
-          onChangeEpisode(
-            episode,
-            episodeType: sectionIndex != null ? .section : .episode,
-          );
+          var applied = false;
+          try {
+            applied = await onChangeEpisode(
+              episode,
+              episodeType: sectionIndex != null ? .section : .episode,
+            );
+          } finally {
+            // A failed or superseded selection must not leave provisional
+            // season metadata attached to the old playback source.
+            if (!applied &&
+                !isClosed &&
+                identical(pgcItem, response) &&
+                this.seasonId == seasonId &&
+                epId == previousEpisode) {
+              pgcItem = previousItem;
+              this.seasonId = previousSeason;
+              this.seasonIndex = previousSeasonIndex;
+              this.sectionIndex = previousSectionIndex;
+            }
+          }
+          if (!applied || isClosed || !identical(pgcItem, response)) {
+            return false;
+          }
           _onGetPgcInfo();
           return true;
         } else {
@@ -556,7 +590,7 @@ class PgcIntroController extends CommonIntroController {
       }
     } catch (_) {
     } finally {
-      SmartDialog.dismiss();
+      SmartDialog.dismiss(status: SmartStatus.loading);
       _changingSeason = false;
     }
     return false;

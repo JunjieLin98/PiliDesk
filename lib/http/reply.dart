@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:PiliPlus/common/constants.dart';
 import 'package:PiliPlus/http/api.dart';
 import 'package:PiliPlus/http/init.dart';
@@ -32,8 +34,7 @@ abstract final class ReplyHttp {
             queryParameters: {
               'oid': oid,
               'type': type,
-              'pagination_str':
-                  '{"offset":"${nextOffset.replaceAll('"', '\\"')}"}',
+              'pagination_str': jsonEncode({'offset': nextOffset}),
               'mode': sort + 2, //2:按时间排序；3：按热度排序
             },
             options: !isLogin ? options : null,
