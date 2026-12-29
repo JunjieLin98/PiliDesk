@@ -64,7 +64,12 @@ if ($Task -in 'NuGet', 'Build', 'Package') {
     }
     if ($candidate -ne $nuget) { Move-Item -LiteralPath $candidate -Destination $nuget }
     $env:Path = "$nugetDir;$env:Path"
-    if ((Get-Command nuget.exe -CommandType Application).Source -ne $nuget) { throw 'Unexpected NuGet PATH resolution' }
+    # Get-Command -CommandType Application can return all PATH matches. Only
+    # the first executable is the command that PATH resolves for this build.
+    $resolvedNuGet = Get-Command nuget.exe -CommandType Application | Select-Object -First 1
+    if (!$resolvedNuGet -or [IO.Path]::GetFullPath($resolvedNuGet.Source) -ine [IO.Path]::GetFullPath($nuget)) {
+        throw "Unexpected NuGet PATH resolution: '$($resolvedNuGet.Source)' (expected '$nuget')"
+    }
     $cache = Join-Path $root 'build/windows/x64/CMakeCache.txt'
     if (Test-Path -LiteralPath $cache) {
         $entry = Select-String -LiteralPath $cache -Pattern '^NUGET:FILEPATH=(.+)$' | Select-Object -First 1
