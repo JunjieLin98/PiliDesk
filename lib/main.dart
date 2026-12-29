@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:io';
 
 import 'package:PiliPlus/build_config.dart';
@@ -18,6 +19,7 @@ import 'package:PiliPlus/services/account_service.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/services/service_locator.dart';
+import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/cache_manager.dart';
 import 'package:PiliPlus/utils/date_utils.dart';
 import 'package:PiliPlus/utils/desktop/calc_window_position.dart';
@@ -213,6 +215,14 @@ void main() async {
   } else {
     runApp(const MyApp());
   }
+
+  // Request and its account interceptor are now initialized, and request
+  // failures can be handled by the mounted app rather than during Hive init.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    for (final account in Accounts.account.values.toList()) {
+      unawaited(account.refreshTokenIfNeeded());
+    }
+  });
 
   if (PlatformUtils.isDesktop) {
     final window = WindowManager.instance.getCurrent();

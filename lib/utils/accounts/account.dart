@@ -15,7 +15,6 @@ import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart' show Options;
-import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:hive_ce/hive.dart';
 
 sealed class Account {
@@ -83,7 +82,7 @@ class LoginAccount extends Account {
   set buvid(String value) {
     if (_buvid == value) return;
     _buvid = value;
-    grpcHeaders.addAll(GrpcHeaders.newHeaders(this));
+    _grpcHeaders = null;
     onChange();
   }
 
@@ -104,11 +103,14 @@ class LoginAccount extends Account {
     'x-bili-aurora-eid': IdUtils.genAuroraEid(mid),
   };
 
-  @override
-  late final Map<String, String> grpcHeaders = GrpcHeaders.newHeaders(this);
+  Map<String, String>? _grpcHeaders;
 
   @override
-  late final String csrf =
+  Map<String, String> get grpcHeaders =>
+      _grpcHeaders ??= GrpcHeaders.newHeaders(this);
+
+  @override
+  String get csrf =>
       cookieJar.domainCookies['bilibili.com']!['/']!['bili_jct']!.cookie.value;
 
   bool _hasDelete = false;
@@ -166,91 +168,128 @@ class LoginAccount extends Account {
 
   static int get _nowInSeconds => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
-  Future<void> refreshTokenIfNeeded([_]) async {
+  Future<void>? _refreshInFlight;
+
+  bool get _isStoredAccount =>
+      !_hasDelete && identical(_box.get(_midStr), this);
+
+  Future<void> refreshTokenIfNeeded([_]) {
+    final current = _refreshInFlight;
+    if (current != null) return current;
+    final pending = _refreshStoredAccount().whenComplete(() {
+      _refreshInFlight = null;
+    });
+    _refreshInFlight = pending;
+    return pending;
+  }
+
+  Future<void> _refreshStoredAccount() async {
     try {
-      var expiresIn = _expiresIn;
-      if (kDebugMode) {
-        logger.i('$mid expiresIn: $expiresIn');
+      if (!_isStoredAccount ||
+          _accessKey?.isNotEmpty != true ||
+          _refresh?.isNotEmpty != true) {
+        return;
       }
+      var expiresIn = _expiresIn;
       if (expiresIn == null) {
         final oauthInfo = await RefreshHttp.oauthInfo(this);
+        if (!_isStoredAccount) return;
         if (oauthInfo case Success(:final response)) {
-          _expiresIn = expiresIn =
-              _nowInSeconds + (response['expires_in'] as int);
+          final lifetime = response['expires_in'];
+          if (lifetime is! int || lifetime <= 0) return;
+          _expiresIn = expiresIn = _nowInSeconds + lifetime;
           await onChange();
         }
       }
-      if (expiresIn == null) return;
-
-      final expiresInDays =
-          (expiresIn - _nowInSeconds) / Duration.secondsPerDay;
-      if (kDebugMode) {
-        logger.i('$mid expiresInDays: $expiresInDays');
+      if (!_isStoredAccount ||
+          expiresIn == null ||
+          expiresIn - _nowInSeconds >= 5 * Duration.secondsPerDay) {
+        return;
       }
-      if (expiresInDays < 5) {
-        final refreshToken = await RefreshHttp.refreshToken(this);
 
-        if (refreshToken case Success(:final response)) {
-          if (response['status'] != 0) return;
+      final refreshResult = await RefreshHttp.refreshToken(this);
+      if (!_isStoredAccount) return;
+      if (refreshResult case Success(:final response)) {
+        if (response['status'] != 0) return;
+        final cookieInfo = response['cookie_info'];
+        final tokenInfo = response['token_info'];
+        if (cookieInfo is! Map || tokenInfo is! Map) return;
+        final rawCookies = cookieInfo['cookies'];
+        final access = tokenInfo['access_token'];
+        final refresh = tokenInfo['refresh_token'];
+        final lifetime = tokenInfo['expires_in'];
+        if (rawCookies is! List ||
+            access is! String ||
+            access.isEmpty ||
+            refresh is! String ||
+            refresh.isEmpty ||
+            lifetime is! int ||
+            lifetime <= 0) {
+          return;
+        }
 
-          final cookie_info = response['cookie_info'] as Map;
-          final cookies = cookie_info['cookies'] as List;
-          final SESSDATA =
-              cookies.firstWhere((e) => e['name'] == 'SESSDATA')['value']
-                  as String;
-
-          final confirm = await RefreshHttp.confirmRefresh(
-            this,
-            session: SESSDATA,
-          );
-          if (confirm.isSuccess) {
-            final nowInSeconds = _nowInSeconds;
-
-            final token_info = response['token_info'] as Map;
-            final accessKey = token_info['access_token'] as String;
-            final refresh = token_info['refresh_token'] as String;
-            final expires_in = token_info['expires_in'] as int;
-
-            _accessKey = accessKey;
-            _refresh = refresh;
-            _expiresIn = nowInSeconds + expires_in;
-
-            final domainCookies = (cookieJar.domainCookies['bilibili.com'] ??= {
-              '/': {},
-            })['/']!;
-
-            void onSaveCookie({required String key, required String value}) {
-              domainCookies[key] = SerializableCookie(
-                Cookie(key, value)..setBiliDomain(),
-              );
-            }
-
-            onSaveCookie(key: 'SESSDATA', value: SESSDATA);
-            for (final cookie in cookies) {
-              final value = cookie['value'];
-              switch (cookie['name']) {
-                case 'bili_jct':
-                  onSaveCookie(key: 'bili_jct', value: value);
-                case 'DedeUserID':
-                  onSaveCookie(key: 'DedeUserID', value: value);
-                case 'DedeUserID__ckMd5':
-                  onSaveCookie(key: 'DedeUserID__ckMd5', value: value);
-                case 'sid':
-                  onSaveCookie(key: 'sid', value: value);
-              }
-            }
-            onSaveCookie(key: 'b_nut', value: nowInSeconds.toString());
-
-            await onChange();
-
-            if (type.contains(AccountType.main)) {
-              await LoginUtils.setWebCookie(this);
-            }
+        const allowedCookies = {
+          'SESSDATA',
+          'bili_jct',
+          'DedeUserID',
+          'DedeUserID__ckMd5',
+          'sid',
+        };
+        final values = <String, String>{};
+        for (final raw in rawCookies) {
+          if (raw is! Map) return;
+          final key = raw['name'];
+          if (key is! String || !allowedCookies.contains(key)) continue;
+          final value = raw['value'];
+          if (values.containsKey(key) || value is! String || value.isEmpty) {
+            return;
           }
+          values[key] = value;
+        }
+        final session = values['SESSDATA'];
+        if (session == null ||
+            values['bili_jct'] == null ||
+            (values.containsKey('DedeUserID') &&
+                values['DedeUserID'] != _midStr)) {
+          return;
+        }
+
+        // Construct and validate the complete replacement before confirming.
+        // No cookie or token is published from the preliminary response.
+        final now = _nowInSeconds;
+        values['b_nut'] = now.toString();
+        final updatedCookies = {
+          for (final entry in values.entries)
+            entry.key: SerializableCookie(
+              Cookie(entry.key, entry.value)
+                ..setBiliDomain()
+                ..secure = true
+                ..httpOnly = entry.key == 'SESSDATA',
+            ),
+        };
+        if (!_isStoredAccount) return;
+        final confirm = await RefreshHttp.confirmRefresh(
+          this,
+          session: session,
+        );
+        if (!_isStoredAccount || !confirm.isSuccess) return;
+
+        // Commit together, with no await between token and cookie publication.
+        _accessKey = access;
+        _refresh = refresh;
+        _expiresIn = now + lifetime;
+        _grpcHeaders = null;
+        ((cookieJar.domainCookies['bilibili.com'] ??= {})['/'] ??= {})
+            .addAll(updatedCookies);
+        await onChange();
+
+        if (_isStoredAccount && identical(Accounts.main, this)) {
+          await LoginUtils.setWebCookie(this);
         }
       }
     } catch (_) {
-      if (kDebugMode) rethrow;
+      // A failing refresh must not surface credentials or abort app startup.
+      logger.w('Account refresh did not complete');
     }
   }
 

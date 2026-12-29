@@ -20,7 +20,8 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:dio_http2_adapter/dio_http2_adapter.dart';
-import 'package:flutter/foundation.dart' show kDebugMode, listEquals;
+import 'package:flutter/foundation.dart'
+    show debugPrint, kDebugMode, listEquals;
 
 class Request {
   static final gzip = ZLibDecoder(gzip: true);
@@ -218,10 +219,21 @@ class Request {
     // 日志拦截器 输出请求、响应内容
     if (kDebugMode) {
       dio.interceptors.add(
-        LogInterceptor(
-          request: false,
-          requestHeader: false,
-          responseHeader: false,
+        InterceptorsWrapper(
+          onResponse: (response, handler) {
+            debugPrint(
+              'HTTP ${response.statusCode} '
+              '${AccountManager.diagnosticEndpoint(response.requestOptions.uri)}',
+            );
+            handler.next(response);
+          },
+          onError: (error, handler) {
+            debugPrint(
+              'HTTP ${error.type.name} '
+              '${AccountManager.diagnosticEndpoint(error.requestOptions.uri)}',
+            );
+            handler.next(error);
+          },
         ),
       );
     }

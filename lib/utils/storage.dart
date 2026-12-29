@@ -66,9 +66,7 @@ abstract final class GStorage {
     ]);
 
     for (final account in Accounts.account.values) {
-      account
-        ..cookieJar.setBuvid3()
-        ..refreshTokenIfNeeded();
+      account.cookieJar.setBuvid3();
     }
 
     if (Pref.saveReply) {

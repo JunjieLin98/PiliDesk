@@ -25,6 +25,10 @@ class AccountManager extends Interceptor {
   // RetryInterceptor clears it when the origin changes.
   static const originalCookieKey = '_piliOriginalCookie';
 
+  // Refresh responses may carry new credentials prior to validation and
+  // server confirmation. The refresh transaction owns their publication.
+  static const deferCookiePersistenceKey = '_piliDeferCookiePersistence';
+
   static bool _isAccountOrigin(Uri uri) =>
       uri.scheme == 'https' &&
       (uri.host == 'bilibili.com' || uri.host.endsWith('.bilibili.com'));
@@ -262,6 +266,7 @@ class AccountManager extends Interceptor {
   static Account? _boundRequestAccount(RequestOptions options) {
     final account = options.extra['account'] as Account?;
     if (account == null ||
+        options.extra[deferCookiePersistenceKey] == true ||
         account is NoAccount ||
         !_isAccountOrigin(options.uri) ||
         _isAppOrigin(options.uri)) {
