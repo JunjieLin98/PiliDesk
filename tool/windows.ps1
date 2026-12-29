@@ -20,6 +20,7 @@ if ($Task -in 'Check', 'Build', 'Package', 'Prepare') {
         & python -B ./test/windows/analysis_gate_test.py
         if ($LASTEXITCODE) { throw 'Windows analyzer gate regression failed' }
         & ./test/windows/release_gate_test.ps1
+        & ./test/windows/final_import_gate_test.ps1
         return
     }
 }
@@ -199,6 +200,7 @@ switch ($Task) {
         $bundle = 'build/windows/x64/runner/Release'
         & ./tool/windows_runtime.ps1 -Bundle $bundle
         & ./tool/windows_candidate.ps1 -Bundle $bundle
+        & ./tool/windows_runtime.ps1 -Bundle $bundle -VerifyFinalImports
         & ./tool/check_windows.ps1 -Bundle $bundle
         $info = (Get-Item "$bundle/PiliDesk.exe").VersionInfo
         $actual = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart).$($info.FilePrivatePart)"

@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Bundle,
-    [switch] $RequireVS2022Enterprise
+    [switch] $RequireVS2022Enterprise,
+    [switch] $VerifyFinalImports
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -227,6 +228,14 @@ if ($isRealBuild) {
 
 $dump = Join-Path $vs "VC\Tools\MSVC\$toolsetVersion\bin\Host$compilerHostArch\x64\dumpbin.exe"
 if (!(Test-Path -LiteralPath $dump -PathType Leaf)) { throw "Missing x64 dumpbin: $dump" }
+
+if ($VerifyFinalImports) {
+    # Candidate substitution happens after the first runtime pass. Re-use the
+    # actual verified compiler instance and inspect the finished payload before it is archived.
+    Import-Module "$PSScriptRoot/windows_pe_import_policy.psm1" -Force
+    Assert-PiliFinalImports -Bundle $directory -Dumpbin $dump -LockPath "$PSScriptRoot/windows_native_candidate.json" -SystemImportsPath "$PSScriptRoot/windows_system_imports.json"
+    return
+}
 
 $zlib = Join-Path $directory 'zlib.dll'
 # The pinned ANGLE archive contains a debug zlib DLL unused by the Windows
