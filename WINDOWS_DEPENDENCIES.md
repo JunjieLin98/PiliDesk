@@ -45,7 +45,15 @@ Windows 使用两个限定在插件目标内的源码补丁，由 CMake 校验�
 - `pilidesk_angle.cmake` 修正 media_kit_video 共享纹理更改尺寸时的 EGL 表面绑定。
 - `pilidesk_webview.cmake` 将 flutter_inappwebview_windows 的图形设备和合成器初始化延至首次嵌入页面，并在 Flutter 引擎关闭时释放。Release 版本保留 WIL 的错误检查与行号，省去本地源文件路径。浏览器运行时由系统提供。
 
-`tool/windows_runtime.ps1` 检查 PE 导入表，拒绝调试版 CRT，移除无引用且依赖调试运行库的旧 zlib。构建使用 Windows SDK 的 x64 `d3dcompiler_47.dll` 和 Visual C++ 的 `msvcp140.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`。这些文件以原始形式随应用部署，签名、来源、版本和 SHA-256 由脚本核验并记录在 `WINDOWS_RUNTIME.json`。分发须符合 [Windows SDK](https://developer.microsoft.com/en-us/windows/downloads/windows-sdk/) 和相应许可；[Microsoft 的 D3DCompiler 应用本地部署说明](https://learn.microsoft.com/en-us/windows/win32/directx-sdk--august-2009-) 是技术分发指导，而非 SDK 许可的替代。Visual C++ 文件必须符合 [Visual Studio 2022 REDIST 清单](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution) 和[适用许可条款](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)。签名、镜像预装或编译成功本身不能证明发行方具有再分发许可。公开发行前仍须确认发行方适用的 Visual Studio / Build Tools 及相关 SDK 许可和 GitHub 托管工具链使用权；若无法确认，应改为用户通过 Microsoft 官方分发渠道获取先决运行库并重新验证部署。`approved_to_ship` 为 `false` 时仅允许未标记的内部资格验收，不允许正式标签打包。
+`tool/windows_runtime.ps1` 检查 PE 导入表，拒绝调试 CRT，移除无引用的旧 zlib。Windows x64 包不包含 Microsoft 的 `d3dcompiler_47.dll`、`msvcp140.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`；构建时核验 SDK 和 VC 工具链文件来源、签名、版本与 SHA-256，仅作为构建来源证据，不是再分发许可。历史 ANGLE 输入中的固定校验 D3D 编译器及构建中出现的已知运行库文件移至构建隔离目录，不进入安装包或便携包。最终 PE 清单为 35 个应用本地文件，四个系统运行库另列明，拒绝其他未知导入、调试运行库及任何夹带的外部运行库。
+
+### Windows 运行先决条件
+
+- 需要支持的 Windows 10/11 x64 系统及其自带的 D3DCompiler_47。若缺失，请通过 Windows Update 或系统修复恢复组件，勿从非官方 DLL 下载网站获取文件。
+- 需要 [Microsoft 官方 Visual C++ x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)；所需最低版本记录于发行包内的 `WINDOWS_RUNTIME.json`，不低于实际构建工具链与此前验证的 14.44.35211.0。运行库已安装且版本足够时无需重复安装。安装程序会检查三个系统运行库的版本，缺失或过旧时提示用户先通过 Microsoft 官方渠道自行安装，不自动下载或修改系统目录。便携版同样依赖上述先决条件。
+- 不要把便携版覆盖到旧版曾自带运行库的目录内；请先卸载此前内部测试版或解压至干净目录，独立的用户配置仍保留。安装器遇到旧包遗留的四个同名文件时会拒绝覆盖，不擅自删除用户文件。
+
+使用系统运行库减少应用自身的专有二进制再分发范围，但不会自动解决构建工具许可或其他原生组件许可。[Microsoft 工具链版本要求](https://learn.microsoft.com/en-us/cpp/windows/determining-which-dlls-to-redistribute)与[GitHub 托管运行器](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)为技术依据；仍须验证实际构建和所有对应源代码及许可。`approved_to_ship` 为 `false` 时仅允许未标记的内部资格验收，不允许正式标签打包。
 
 Flutter 中间输出可能含旧版 mpv `43b14a4`、旧版 `ANGLE.7z` 提供的图形库或 Vulkan 组件。这些文件不属于核准的 R5 组合。打包脚本用固定摘要的 R5 文件替换相关产物，拒绝多余的 PE 文件和不匹配的许可材料。
 

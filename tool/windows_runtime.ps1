@@ -7,6 +7,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+Import-Module "$PSScriptRoot/windows_runtime_policy.psm1" -Force
+Import-Module "$PSScriptRoot/windows_pe_import_policy.psm1" -Force
+$policy = Get-PiliRuntimePolicy -LockPath "$PSScriptRoot/windows_native_candidate.json"
 $directory = (Resolve-Path -LiteralPath $Bundle).Path
 $build = Join-Path $root 'build\windows\x64\runner\Release'
 $fixture = Join-Path $root '.pilidesk\qa-native-runtime\Release'
@@ -328,7 +331,8 @@ $source = @(
 )
 
 $provenanceRedist = New-Object Collections.Generic.List[object]
-$manifest = foreach ($item in $source) {
+$knownRuntimeHashes = @{}
+foreach ($item in $source) {
     if (!(Test-Path -LiteralPath $item.File -PathType Leaf)) { throw "Missing redistributable file: $($item.File)" }
     $file = Get-Item -LiteralPath $item.File
     if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -345,21 +349,34 @@ $manifest = foreach ($item in $source) {
         $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
         throw "Microsoft redistributable signature invalid: $($file.FullName)"
     }
-    $target = Join-Path $directory $file.Name
-    Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+    Assert-PiliPe64 -Path $file.FullName
     $sha = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $sha) { throw "Copy verification failed: $($file.Name)" }
+    $knownRuntimeHashes[$file.Name] = @($sha)
     $ver = $file.VersionInfo.FileVersion.Trim()
+    $numeric = "$($file.VersionInfo.FileMajorPart).$($file.VersionInfo.FileMinorPart).$($file.VersionInfo.FileBuildPart).$($file.VersionInfo.FilePrivatePart)"
     $provenanceRedist.Add([ordered]@{
         file = $file.Name
         source = $file.FullName
         origin = $item.Origin
         version = $ver
+        versionNumeric = $numeric
         sha256 = $sha
         signerSubject = $signature.SignerCertificate.Subject
     })
-    [ordered]@{ file = $file.Name; origin = $item.Origin; version = $ver; sha256 = $sha; publisher = 'Microsoft Corporation' }
 }
+# ANGLE's historical build input may install its own d3dcompiler_47.dll.
+# Check its pinned hash and move only these known files out of the payload.
+$inputs = Get-Content -LiteralPath "$PSScriptRoot/windows_build_inputs.json" -Raw | ConvertFrom-Json -AsHashtable
+$angle = @($inputs.artifacts | Where-Object filename -ceq 'ANGLE.7z')
+if ($angle.Count -ne 1 -or $angle[0].files['d3dcompiler_47.dll'] -notmatch '^[a-fA-F0-9]{64}$') {
+    throw 'Missing pinned ANGLE D3D compiler intermediate.'
+}
+$knownRuntimeHashes['d3dcompiler_47.dll'] += $angle[0].files['d3dcompiler_47.dll']
+$quarantine = Join-Path $root ".pilidesk/plugin-intermediate/runtime-$([guid]::NewGuid())"
+Move-PiliExternalRuntime -Bundle $directory -Policy $policy -Quarantine $quarantine -KnownHashes $knownRuntimeHashes
+$versions = @($provenanceRedist | Where-Object { $_.file -in $policy.vcFiles } | ForEach-Object { $_.versionNumeric })
+$minimum = Get-PiliRuntimeMinimum -Policy $policy -ToolsetVersion $toolsetVersion -RedistVersions $versions
+$manifest = New-PiliRuntimeManifest -Policy $policy -Minimum $minimum
 
 # Ensure no release executable imports debug redistributables.
 foreach ($file in Get-ChildItem -LiteralPath $directory -File | Where-Object Extension -in '.exe','.dll') {
@@ -370,7 +387,7 @@ foreach ($file in Get-ChildItem -LiteralPath $directory -File | Where-Object Ext
     }
 }
 
-@($manifest) | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $directory 'WINDOWS_RUNTIME.json') -Encoding utf8
+$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $directory 'WINDOWS_RUNTIME.json') -Encoding utf8
 
 if ($isRealBuild) {
     $provenance = [ordered]@{
@@ -396,6 +413,8 @@ if ($isRealBuild) {
         msvcToolsetVersion = $toolsetVersion
         platformToolset = $platformToolset
         msvcRedistVersion = $redist.Name
+        vcRuntimeMinimum = $minimum
+        runtimeDeployment = 'system'
         msvcCrtRedistDir = $crt.FullName
         windowsSdkVersion = $windowsSdkVersion
         windowsKitsRoot = $kitsRoot
@@ -405,4 +424,4 @@ if ($isRealBuild) {
     $provenance | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $root 'build\windows\x64\WINDOWS_TOOLCHAIN_PROVENANCE.json') -Encoding utf8
 }
 
-Write-Host 'PASS Windows runtime: verified actual CMake instance and Microsoft SDK/VC redistributables; no debug CRT; unused zlib omitted'
+Write-Host 'PASS Windows runtime: verified CMake/toolchain evidence; System32 runtime prerequisite; no bundled Microsoft DLLs, debug CRT or unused zlib'

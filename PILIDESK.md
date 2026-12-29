@@ -4,6 +4,8 @@ PiliDesk 是基于 [PiliPlus](https://github.com/bggRGjQaUbCoE/PiliPlus) 的独�
 
 ## 使用
 
+- Windows x64 安装包与便携版都需要系统 D3DCompiler_47 及 [Microsoft 官方 Visual C++ x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/)（具体最低版本见包内 `WINDOWS_RUNTIME.json`）。已安装合适版本无需额外操作；未安装时请先从官方渠道安装。无需 Visual Studio IDE。安装器不会自动下载或安装系统运行库。旧内部测试包如曾自带 DLL，应先卸载或使用干净目录；不要直接覆盖旧便携版。详见 [原生依赖及先决条件](WINDOWS_DEPENDENCIES.md)。
+
 - 通过顶栏浏览推荐、搜索、动态与资料库。登录后可在推荐页继续观看或打开稍后再看。关闭续播栏可腾出更多封面空间。视频时长列在封面下方。
 - 用 `Ctrl+K` 搜索，`F5` 刷新当前支持刷新的页面。播放时，空格切换播放，`F` 切换全屏，`Ctrl+B` 开关侧栏。编辑文本或使用输入法时，输入控件优先处理按键。
 - 安装版和便携版均使用当前用户的独立目录 `%LOCALAPPDATA%\PiliDesk\Profile`。便携版免安装，配置和账号仍保存在本机。请勿将配置目录随程序一同分享。

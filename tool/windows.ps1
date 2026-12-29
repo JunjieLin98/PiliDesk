@@ -23,6 +23,7 @@ if ($Task -in 'Check', 'Build', 'Package', 'Prepare') {
         if ($LASTEXITCODE) { throw 'Windows pinned build input regression failed' }
         & ./test/windows/release_gate_test.ps1
         & ./test/windows/final_import_gate_test.ps1
+        & ./test/windows/external_runtime_gate_test.ps1
         & ./test/windows/verified_download_test.ps1
         & python -B ./test/windows/attribution_gate.py
         if ($LASTEXITCODE) { throw 'Windows attribution regression failed' }

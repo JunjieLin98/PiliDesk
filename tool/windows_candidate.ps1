@@ -8,8 +8,10 @@ $local = Join-Path $root '.pilidesk'
 $stage = Join-Path $local 'windows-r5'
 $lockPath = Join-Path $PSScriptRoot 'windows_native_candidate.json'
 $lock = Get-Content $lockPath -Raw | ConvertFrom-Json -AsHashtable
+Import-Module "$PSScriptRoot/windows_runtime_policy.psm1" -Force
+$runtimePolicy = Get-PiliRuntimePolicy -LockPath $lockPath
 $bundle = (Resolve-Path -LiteralPath $Bundle).Path
-if ($lock.dlls.Count -ne 19 -or $lock.app.Count -ne 20 -or
+if ($lock.dlls.Count -ne 19 -or $lock.app.Count -ne 16 -or
     $lock.notices.Count -ne 61 -or $lock.app_notices.Count -ne 11) { throw 'Unexpected R5 inventory' }
 
 function Test-PiliCandidateHash([string]$Path,[string]$Hash) {
@@ -40,6 +42,7 @@ if (!$VerifyOnly) {
 }
 Test-PiliCandidateHash "$bundle/WINDOWS_NATIVE.json" (Get-FileHash $lockPath).Hash
 Test-PiliCandidateHash "$bundle/PILIDESK_BUILD.json" (Get-FileHash "$local/release.json").Hash
+Assert-PiliExternalRuntimeAbsent -Bundle $bundle -Policy $runtimePolicy
 $expected = @($lock.app) + @($lock.dlls.Keys)
 $actual = @(Get-ChildItem -LiteralPath $bundle -File -Recurse | Where-Object Extension -in '.exe','.dll' |
     ForEach-Object { [IO.Path]::GetRelativePath($bundle, $_.FullName) })
@@ -64,4 +67,4 @@ Test-PiliCandidateHash "$bundle/app-notices/APP-NOTICES.json" $lock.app_notices_
 if ($LASTEXITCODE) { throw 'Windows font inventory check failed' }
 & python -B "$PSScriptRoot/windows_paths.py" $bundle
 if ($LASTEXITCODE) { throw 'Windows bundle workstation path check failed' }
-Write-Host 'PASS R5: 39 PE files, 19 media DLLs, Flutter/WebView2 pins, 61 native and 11 application notices'
+Write-Host 'PASS R5: 35 app-local PE files, 19 media DLLs, Flutter/WebView2 pins, 61 native and 11 application notices'

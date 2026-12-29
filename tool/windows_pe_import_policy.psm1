@@ -25,14 +25,15 @@ function Assert-PiliImportClosure {
         [Parameter(Mandatory)][string]$Image,
         [Parameter(Mandatory)][string[]]$Imports,
         [Parameter(Mandatory)][string[]]$BundledNames,
-        [Parameter(Mandatory)][string[]]$SystemNames
+        [Parameter(Mandatory)][string[]]$SystemNames,
+        [string[]]$ExternalNames = @()
     )
     foreach ($dependency in $Imports) {
         if ($dependency -notmatch '^[A-Za-z0-9._+-]+\.dll$') { throw "Invalid import name in $Image`: $dependency" }
         if ($dependency -match '^(?:vcruntime\d+(?:_\d+)?d|msvcp\d+(?:_\d+)?d|msvcr\d+d|ucrtbased|mfc\d+u?d|mfcm\d+u?d|vcomp\d+d)\.dll$') {
             throw "Debug runtime imported by $Image`: $dependency"
         }
-        if ($dependency -in $BundledNames -or $dependency -in $SystemNames) { continue }
+        if ($dependency -in $BundledNames -or $dependency -in $SystemNames -or $dependency -in $ExternalNames) { continue }
         throw "Unapproved or missing import in $Image`: $dependency"
     }
 }
@@ -65,21 +66,27 @@ function Assert-PiliFinalImports {
     $directory = (Resolve-Path -LiteralPath $Bundle).Path
     if ((Get-Item -LiteralPath $directory).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected final bundle reparse point.' }
     if (!(Test-Path -LiteralPath $Dumpbin -PathType Leaf)) { throw 'Missing verified dumpbin.' }
+    Import-Module "$PSScriptRoot/windows_runtime_policy.psm1" -Force
+    $policy = Get-PiliRuntimePolicy -LockPath $LockPath
+    $null = Read-PiliRuntimeManifest -Policy $policy -Path (Join-Path $directory 'WINDOWS_RUNTIME.json')
+    Assert-PiliExternalRuntimeAbsent -Bundle $directory -Policy $policy
+    $external = @($policy.vcFiles) + @($policy.windowsFiles)
     $lock = Get-Content -LiteralPath $LockPath -Raw | ConvertFrom-Json -AsHashtable
     $expected = @($lock.app) + @($lock.dlls.Keys)
     $files = @(Get-ChildItem -LiteralPath $directory -File -Recurse -Force | Where-Object Extension -in '.exe','.dll')
     $actual = @($files | ForEach-Object { [IO.Path]::GetRelativePath($directory, $_.FullName) })
-    if ($expected.Count -ne 39 -or $actual.Count -ne 39 -or (Compare-Object $expected $actual)) { throw 'Final PE inventory differs from locked 39-file inventory.' }
+    if ($expected.Count -ne 35 -or $actual.Count -ne 35 -or (Compare-Object $expected $actual)) { throw 'Final PE inventory differs from locked 35-file inventory.' }
     $system = @(Get-Content -LiteralPath $SystemImportsPath -Raw | ConvertFrom-Json)
+    if (@($system | Where-Object { $_ -in $external }).Count) { throw 'External runtime names must be separately declared.' }
     $all = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $files) {
         Assert-PiliPe64 -Path $file.FullName
         $output = @(& $Dumpbin /dependents $file.FullName)
         if ($LASTEXITCODE) { throw "Cannot inspect final PE: $($file.Name)" }
         $imports = @(Get-PiliDumpDependencies -Output $output)
-        Assert-PiliImportClosure -Image $file.Name -Imports $imports -BundledNames $expected -SystemNames $system
+        Assert-PiliImportClosure -Image $file.Name -Imports $imports -BundledNames $expected -SystemNames $system -ExternalNames $external
         foreach ($dependency in $imports) { [void]$all.Add($dependency) }
     }
-    Write-Host "PASS final x64 PE static direct/delay imports: $($files.Count) images, $($all.Count) distinct imports; bundled or explicit Windows OS/API-set allowlist only."
+    Write-Host "PASS final x64 PE static direct/delay imports: $($files.Count) images, $($all.Count) distinct imports; bundled, explicit Windows OS/API-set or locked external runtime only."
 }
 Export-ModuleMember -Function Get-PiliDumpDependencies,Assert-PiliImportClosure,Assert-PiliPe64,Assert-PiliFinalImports

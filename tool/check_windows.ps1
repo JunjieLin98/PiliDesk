@@ -73,7 +73,9 @@ Assert-PiliFile 'lib/http/api.dart' @('class Api') @('latestApp', 'PiliPlus/rele
 Assert-PiliFile '.github/workflows/win_x64.yml' @('PiliDesk_windows_', 'PiliDesk-qualification.cms', 'PiliDesk-qualification.cms.sha256', 'windows_qualification.ps1', 'qualification_recipient', './tool/windows.ps1 NuGet', './tool/windows.ps1 Package', 'windows_inno.ps1 -ProvisionCI', 'fetch-depth: 0', 'persist-credentials: false', 'gh release download', 'contents: read', 'runs-on: windows-2022', 'CMAKE_GENERATOR_INSTANCE', 'WINDOWS_TOOLCHAIN_PROVENANCE.json', 'retention-days: 1') @('PiliPlus_windows_', 'lib/scripts/patch.ps1', 'action-gh-release', 'write-all', 'dist/PiliDesk_windows_*_x64_portable.zip', 'dist/PiliDesk_windows_*_x64_setup.exe', 'dist/PiliDesk_windows_*_x64_native-source.zip')
 Assert-PiliFile 'tool/windows_qualification.ps1' @('cms -encrypt', '-aes-256-gcm', 'rsa_padding_mode:oaep', 'rsa_oaep_md:sha256', 'reports and hashes only', 'never a private key')
 Assert-PiliFile 'tool/windows_package.ps1' @('$pinnedCompiler', 'Hosted CI requires the verified pinned Inno Setup compiler.')
-Assert-PiliFile 'tool/windows_runtime.ps1' @('CMAKE_GENERATOR_INSTANCE', 'CMake generator instance not verified by vswhere', 'WINDOWS_TOOLCHAIN_PROVENANCE.json')
+Assert-PiliFile 'tool/windows_runtime.ps1' @('CMAKE_GENERATOR_INSTANCE', 'CMake generator instance not verified by vswhere', 'WINDOWS_TOOLCHAIN_PROVENANCE.json', 'Move-PiliExternalRuntime', 'New-PiliRuntimeManifest')
+Assert-PiliFile 'tool/windows_package.ps1' @('Read-PiliRuntimeManifest', 'VC_MIN_MAJOR')
+Assert-PiliFile 'windows/packaging/exe/inno_setup.iss' @('InitializeSetup', 'PrepareToInstall', 'ComparePackedVersion', 'GetPackedVersion')
 $plan = & (Join-Path $root 'lib/scripts/patch.ps1') windows -WindowsPlan
 foreach ($group in 'framework', 'material_ui', 'cupertino_ui') {
     if (!$plan[$group]) { throw "No patches for $group" }
@@ -87,24 +89,37 @@ if (!$Bundle) { return }
 $directory = (Resolve-Path -LiteralPath $Bundle).Path
 foreach ($item in 'PiliDesk.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat',
     'data/flutter_assets/NOTICES.Z', 'LICENSE', 'NOTICE.md', 'UPSTREAM.md', 'WINDOWS_DEPENDENCIES.md', 'libmpv-2.dll',
-    'libEGL.dll', 'libGLESv2.dll', 'd3dcompiler_47.dll',
-    'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'WINDOWS_RUNTIME.json') {
+    'libEGL.dll', 'libGLESv2.dll', 'WINDOWS_RUNTIME.json') {
     $file = Get-Item -LiteralPath (Join-Path $directory $item)
     if ($file.PSIsContainer -or !$file.Length) { throw "Invalid bundle file: $file" }
 }
 & "$PSScriptRoot/windows_candidate.ps1" -Bundle $directory -VerifyOnly
 if (Test-Path (Join-Path $directory 'PiliPlus.exe')) { throw 'Unexpected upstream binary' }
 if (Test-Path (Join-Path $directory 'zlib.dll')) { throw 'Unexpected unverified debug zlib.dll' }
-$runtime = @(Get-Content -LiteralPath (Join-Path $directory 'WINDOWS_RUNTIME.json') -Raw | ConvertFrom-Json)
-$requiredRuntime = @('d3dcompiler_47.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
-if ($runtime.Count -ne $requiredRuntime.Count) { throw 'Unexpected runtime manifest count' }
-foreach ($name in $requiredRuntime) {
-    $record = @($runtime | Where-Object file -ieq $name)
-    if ($record.Count -ne 1 -or $record[0].publisher -ne 'Microsoft Corporation' -or
-        $record[0].sha256 -ne (Get-FileHash -LiteralPath (Join-Path $directory $name)).Hash) {
-        throw "Runtime manifest mismatch: $name"
+Import-Module "$PSScriptRoot/windows_runtime_policy.psm1" -Force
+$policy = Get-PiliRuntimePolicy -LockPath "$PSScriptRoot/windows_native_candidate.json"
+$provenance = Get-Content -LiteralPath (Join-Path $root 'build/windows/x64/WINDOWS_TOOLCHAIN_PROVENANCE.json') -Raw | ConvertFrom-Json
+$names = @($policy.vcFiles) + @($policy.windowsFiles)
+if ($provenance.schema -cne 'pilidesk.windows.toolchain.provenance.v1' -or
+    $provenance.runtimeDeployment -cne 'system' -or @($provenance.redistFiles).Count -ne 4 -or
+    (Compare-Object $names @($provenance.redistFiles | ForEach-Object file))) {
+    throw 'Missing verified external runtime build provenance.'
+}
+foreach ($record in $provenance.redistFiles) {
+    if ($record.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or
+        $record.signerSubject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+        throw 'Invalid runtime build provenance identity.'
     }
 }
+$versions = foreach ($name in $policy.vcFiles) {
+    $record = @($provenance.redistFiles | Where-Object file -ieq $name)
+    if ($record.Count -ne 1) { throw "Runtime build evidence mismatch: $name" }
+    $record[0].versionNumeric
+}
+$minimum = Get-PiliRuntimeMinimum -Policy $policy -ToolsetVersion $provenance.msvcToolsetVersion -RedistVersions @($versions)
+if ($provenance.vcRuntimeMinimum -cne $minimum) { throw 'Runtime build minimum mismatch.' }
+$null = Read-PiliRuntimeManifest -Policy $policy -Path (Join-Path $directory 'WINDOWS_RUNTIME.json') -ExpectedMinimum $minimum
+Assert-PiliExternalRuntimeAbsent -Bundle $directory -Policy $policy
 foreach ($file in 'LICENSE', 'NOTICE.md', 'UPSTREAM.md', 'WINDOWS_DEPENDENCIES.md') {
     if ((Get-FileHash (Join-Path $directory $file)).Hash -ne (Get-FileHash (Join-Path $root $file)).Hash) {
         throw "License or notice mismatch: $file"

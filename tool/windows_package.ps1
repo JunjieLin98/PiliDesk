@@ -26,7 +26,21 @@ $config = @{}
 foreach ($line in Get-Content "$source/make_config.yaml") {
     if ($line -match '^(\w+):\s+(.+)$') { $config[$Matches[1]] = $Matches[2].Trim("'") }
 }
+Import-Module "$PSScriptRoot/windows_runtime_policy.psm1" -Force
+$policy = Get-PiliRuntimePolicy -LockPath "$PSScriptRoot/windows_native_candidate.json"
+$minimum = if ($PrepareOnly) { $policy.vcMinimum } else {
+    # The build is the source even when a named local qualification copy will
+    # be created below. Never use the baseline floor to compile a real package.
+    $runtimePath = Join-Path $root 'build/windows/x64/runner/Release/WINDOWS_RUNTIME.json'
+    (Read-PiliRuntimeManifest -Policy $policy -Path $runtimePath).vcMinimum
+}
+$versionParts = [version]$minimum
 $values = @{
+    VC_MIN_MAJOR = [string]$versionParts.Major
+    VC_MIN_MINOR = [string]$versionParts.Minor
+    VC_MIN_REVISION = [string]$versionParts.Build
+    VC_MIN_BUILD = [string]$versionParts.Revision
+    VC_DOWNLOAD_URL = $policy.vcDownloadUrl
     APP_ID = $config.app_id
     APP_VERSION = "$version+$number"
     FILE_VERSION = "$version.$number"

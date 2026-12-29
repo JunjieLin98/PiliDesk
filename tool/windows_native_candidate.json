@@ -28,7 +28,6 @@
     "battery_plus_plugin.dll",
     "cnativeapi.dll",
     "connectivity_plus_plugin.dll",
-    "d3dcompiler_47.dll",
     "dynamic_color_plugin.dll",
     "file_selector_windows_plugin.dll",
     "flutter_inappwebview_windows_plugin.dll",
@@ -37,14 +36,17 @@
     "media_kit_libs_windows_video_plugin.dll",
     "media_kit_native_event_loop.dll",
     "media_kit_video_plugin.dll",
-    "msvcp140.dll",
     "PiliDesk.exe",
     "share_plus_plugin.dll",
     "url_launcher_windows_plugin.dll",
-    "vcruntime140_1.dll",
-    "vcruntime140.dll",
     "WebView2Loader.dll"
   ],
+  "external_runtime": {
+    "vcMinimum": "14.44.35211.0",
+    "vcFiles": ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"],
+    "windowsFiles": ["d3dcompiler_47.dll"],
+    "vcDownloadUrl": "https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/"
+  },
   "notices": {
     "cache/chromium-139.0.7258.0-LICENSE": "368cca1106be99d39ecd32a38d8305585d802a475effb66380b91ffc9bcf709b",
     "cache/gni-to-cmake.py": "687f7099f7ca29561895e0555e6f1c9eef5b3169a75355a68a4c837dfe6168bd",
