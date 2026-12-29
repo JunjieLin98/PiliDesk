@@ -1,0 +1,732 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:PiliPlus/http/init.dart';
+import 'package:PiliPlus/models/common/video/base_quality.dart';
+import 'package:PiliPlus/models_new/download/bili_download_entry_info.dart';
+import 'package:PiliPlus/models_new/video/video_detail/data.dart';
+import 'package:PiliPlus/models_new/video/video_detail/page.dart';
+import 'package:PiliPlus/pages/download/search/controller.dart';
+import 'package:PiliPlus/plugin/pl_player/models/data_source.dart';
+import 'package:PiliPlus/services/download/download_service.dart';
+import 'package:PiliPlus/utils/path_utils.dart';
+import 'package:PiliPlus/utils/storage.dart';
+import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
+
+import 'offline_http.dart';
+
+ResponseBody _json(Object data) => ResponseBody.fromString(
+  jsonEncode({'code': 0, 'data': data}),
+  200,
+  headers: {
+    'content-type': ['application/json'],
+  },
+);
+
+class _Adapter implements HttpClientAdapter {
+  final preparations = <int>[];
+  final transfers = <RequestOptions>[];
+  final delayed = Completer<void>();
+  Future<void> Function()? beforeMedia;
+  bool blockFirst = false;
+  bool segmented = false;
+  bool noAudio = false;
+  bool badAudio = false;
+  bool stallVideo = false;
+  final pausedStream = StreamController<Uint8List>();
+  Future<ResponseBody> Function(RequestOptions)? playInfo, subtitle;
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions req,
+    Stream<Uint8List>? body,
+    Future<void>? cancel,
+  ) async {
+    if (req.path.endsWith('.sub')) return subtitle!(req);
+    if (req.path.endsWith('.bin')) {
+      transfers.add(req);
+      await beforeMedia?.call();
+      final video = req.path.endsWith('video.bin');
+      if (stallVideo && video) {
+        return ResponseBody(
+          pausedStream.stream,
+          200,
+          headers: {
+            'content-length': ['4'],
+          },
+        );
+      }
+      final resumed = req.headers['range'] == 'bytes=2-';
+      return ResponseBody.fromBytes(
+        !video && badAudio
+            ? [1]
+            : resumed
+            ? [3, 4]
+            : [1, 2, 3, 4],
+        resumed ? 206 : 200,
+        headers: {
+          'content-length': [resumed ? '2' : '4'],
+          if (resumed) 'content-range': ['bytes 2-3/4'],
+          'etag': ['"strong"'],
+        },
+      );
+    }
+    if (!req.queryParameters.containsKey('qn')) return playInfo!(req);
+    final cid = int.parse('${req.queryParameters['cid']}');
+    preparations.add(cid);
+    final first = preparations.length == 1;
+    if (first && blockFirst) await delayed.future;
+    final code = first && blockFirst ? 64 : 80;
+    return _json({
+      'quality': code,
+      'timelength': 60000,
+      'accept_quality': [code],
+      'support_formats': [
+        {
+          'quality': code,
+          'codecs': ['avc1.640028'],
+        },
+      ],
+      if (segmented) ...{
+        'format': 'mp4',
+        'durl': [
+          for (final name in ['video', 'next'])
+            {
+              'url': 'https://fixture.invalid/$cid/$name.bin',
+              'length': 30000,
+              'size': 4,
+            },
+        ],
+      } else
+        'dash': {
+          'duration': 60,
+          'video': [
+            {
+              'id': code,
+              'codecs': 'avc1.640028',
+              'base_url': 'https://fixture.invalid/$cid/video.bin',
+              'codecid': 7,
+            },
+          ],
+          if (!noAudio)
+            'audio': [
+              {
+                'id': 30280,
+                'codecs': 'mp4a.40.2',
+                'base_url': 'https://fixture.invalid/$cid/audio.bin',
+              },
+            ],
+        },
+    });
+  }
+
+  void release() {
+    if (!delayed.isCompleted) delayed.complete();
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+Future<void> _until(bool Function() check) async {
+  final clock = Stopwatch()..start();
+  while (!check()) {
+    if (clock.elapsed > const Duration(seconds: 4)) {
+      fail('download did not settle');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+void main() {
+  OfflineHttp(anonymous: true);
+  late Directory root;
+  late DownloadService service;
+  late _Adapter adapter;
+  setUp(() async {
+    await GStorage.localCache.putAll({
+      LocalCacheKey.timeStamp: DateTime.now().millisecondsSinceEpoch,
+      LocalCacheKey.mixinKey: 'b' * 32,
+    });
+    await GStorage.setting.put(SettingBoxKey.enableSponsorBlock, false);
+    root = await Directory.systemTemp.createTemp('pilidesk-recovery-');
+    downloadPath = root.path;
+    service = DownloadService()..cachePlayInfo = false;
+    adapter = _Adapter();
+    Request.dio.httpClientAdapter = adapter;
+  });
+  tearDown(() async {
+    adapter.release();
+    await service.cancelDownload(isDelete: true, downloadNext: false);
+    unawaited(adapter.pausedStream.close());
+    if (root.existsSync()) await root.delete(recursive: true);
+  });
+  Future<BiliDownloadEntryInfo> add(
+    int cid, {
+    int aid = 42,
+    bool done = false,
+    bool queue = true,
+  }) async {
+    final dir = await Directory.fromUri(root.uri.resolve('$aid/c_$cid/'))
+        .create(recursive: true);
+    final item =
+        BiliDownloadEntryInfo(
+            isCompleted: done,
+            totalBytes: done ? 4 : 0,
+            downloadedBytes: done ? 4 : 0,
+            title: 'same title',
+            cover: '',
+            typeTag: '80',
+            preferedVideoQuality: 80,
+            guessedTotalBytes: 0,
+            totalTimeMilli: 60000,
+            danmakuCount: 0,
+            avid: aid,
+            bvid: 'fixture',
+            pageData: PageInfo(cid: cid, page: 1, hasAlias: false, tid: 0),
+          )
+          ..entryDirPath = dir.path
+          ..pageDirPath = dir.parent.path
+          ..status = done ? DownloadStatus.completed : DownloadStatus.wait;
+    for (final name in [PathUtils.coverName, PathUtils.danmakuName]) {
+      await File.fromUri(dir.uri.resolve(name)).create();
+    }
+    await File.fromUri(dir.uri.resolve('entry.json'))
+        .writeAsString(jsonEncode(item.toJson()));
+    if (done) {
+      service.downloadList.add(item);
+    } else if (queue) {
+      service.waitDownloadQueue.add(item);
+    }
+    return item;
+  }
+
+  test(
+    'a manual switch does not wait for A or let its late quality replace B',
+    () async {
+      final a = await add(10), b = await add(11);
+      adapter.blockFirst = true;
+      final preparing = service.queueDownload(a);
+      await _until(() => adapter.preparations.isNotEmpty);
+      try {
+        await service.queueDownload(b).timeout(const Duration(seconds: 2));
+        await _until(() => b.isCompleted);
+      } finally {
+        adapter.release();
+        await preparing;
+      }
+      expect(a.status, DownloadStatus.pause);
+      expect(a.typeTag, '80');
+      expect(Directory('${a.entryDirPath}/64').existsSync(), isFalse);
+      expect(adapter.preparations, [10, 11]);
+      expect(service.waitDownloadQueue.single, same(a));
+      expect(service.downloadList.single, same(b));
+    },
+  );
+
+  test('late response on a paused and restarted entry cannot write the old quality', () async {
+    final a = await add(10);
+    adapter.blockFirst = true;
+    final preparing = service.queueDownload(a);
+    await _until(() => adapter.preparations.isNotEmpty);
+    await service.cancelDownload(isDelete: false, downloadNext: false);
+    final restarted = service.queueDownload(a);
+    adapter.release();
+    await Future.wait([preparing, restarted]);
+    await _until(() => a.isCompleted);
+    expect(Directory('${a.entryDirPath}/64').existsSync(), isFalse);
+    expect(adapter.transfers, hasLength(2));
+    expect(a.typeTag, '80');
+    expect(service.downloadList.single, same(a));
+  });
+
+  test(
+    'an old delete cannot remove a replacement with the same CID and path',
+    () async {
+      final old = await add(12);
+      await service.deleteDownload(
+        entry: old,
+        removeQueue: true,
+        downloadNext: false,
+      );
+      final current = await add(12);
+      await service.deleteDownload(
+        entry: old,
+        removeQueue: true,
+        downloadNext: false,
+      );
+      expect(service.waitDownloadQueue.single, same(current));
+      expect(File('${current.entryDirPath}/entry.json').existsSync(), isTrue);
+      await service.queueDownload(old);
+      expect(adapter.preparations, isEmpty);
+    },
+  );
+
+  test(
+    'resumed 206 sets total and both playing and stored media paths agree',
+    () async {
+      final a = await add(10);
+      final file = File('${a.entryDirPath}/80/${PathUtils.videoNameType2}');
+      await file.create(recursive: true);
+      await file.writeAsBytes([1, 2]);
+      await File('${file.path}.pilidesk-range.json').writeAsString(
+        jsonEncode({
+          'uriDigest': sha256
+              .convert(utf8.encode('https://fixture.invalid/10/video.bin'))
+              .toString(),
+          'etag': '"strong"',
+          'total': 4,
+        }),
+      );
+      await service.queueDownload(a);
+      await _until(() => a.isCompleted);
+      expect(
+        adapter.transfers.any((e) => e.headers['range'] == 'bytes=2-'),
+        isTrue,
+      );
+      expect(await file.readAsBytes(), [1, 2, 3, 4]);
+      expect(a.downloadedBytes, 4);
+      expect(a.totalBytes, 4);
+      final disk = await service.readEntryMetadata(a.entryDirPath);
+      expect(disk?['downloaded_bytes'], 4);
+      expect(disk?['total_bytes'], 4);
+      final play = FileSource.fromEntry(a);
+      expect(await File(play.videoSource).readAsBytes(), [1, 2, 3, 4]);
+      expect(await File(play.audioSource!).readAsBytes(), [1, 2, 3, 4]);
+    },
+  );
+
+  test(
+    'DASH retry without audio clears stale audio and MP4 references',
+    () async {
+      final a = await add(10)
+        ..hasDashAudio = true;
+      adapter.noAudio = true;
+      await service.queueDownload(a);
+      await _until(() => a.isCompleted);
+      expect(a.hasDashAudio, isFalse);
+      final play = FileSource.fromEntry(a);
+      expect(play.audioSource, isNull);
+      expect(await File(play.videoSource).readAsBytes(), [1, 2, 3, 4]);
+    },
+  );
+  test('multipart legacy media cannot certify only the first part', () async {
+    final a = await add(10);
+    adapter.segmented = true;
+    await service.queueDownload(a);
+    await _until(() => !a.status.isDownloading);
+    expect(a.status, DownloadStatus.failPlayUrl);
+    expect(a.isCompleted, isFalse);
+    expect(service.downloadList, isEmpty);
+  });
+
+  test(
+    'reloading twice replaces the queue and isolates a changed download root',
+    () async {
+      final a = await add(10, queue: false);
+      for (var i = 0; i < 2; i++) {
+        service.initDownloadList();
+        await service.waitForInitialization;
+        expect(service.waitDownloadQueue.single.cid, a.cid);
+      }
+      final old = service.waitDownloadQueue.single;
+      downloadPath = '${root.path}/new';
+      service.initDownloadList();
+      await service.waitForInitialization;
+      expect(service.waitDownloadQueue, isEmpty);
+      await service.queueDownload(old);
+      expect(adapter.preparations, isEmpty);
+      expect(File('${a.entryDirPath}/entry.json').existsSync(), isTrue);
+    },
+  );
+
+  test('recovery does not advertise media missing on disk or abandon good siblings', () async {
+    final missing = await add(12, done: true), good = await add(13, done: true);
+    await File(FileSource.fromEntry(good).videoSource)
+        .create(recursive: true)
+        .then((file) => file.writeAsBytes([1, 2, 3, 4]));
+    await File('${root.path}/42/bad/entry.json')
+        .create(recursive: true)
+        .then((file) => file.writeAsString('{'));
+    service.initDownloadList();
+    await service.waitForInitialization;
+    expect(service.downloadList.single.cid, good.cid);
+    expect(service.downloadList.single.status, DownloadStatus.completed);
+    expect(service.waitDownloadQueue.single.cid, missing.cid);
+    expect(service.waitDownloadQueue.single.isCompleted, isFalse);
+  });
+
+  test('rapid duplicate public requests cannot initialize the same directory twice', () async {
+    final folder = await Directory.fromUri(root.uri.resolve('42/c_16/'))
+        .create(recursive: true);
+    await File.fromUri(folder.uri.resolve(PathUtils.coverName)).create();
+    for (var i = 0; i < 2; i++) {
+      service.downloadVideo(
+        page: Part(cid: 16, page: 1, duration: 60),
+        videoDetail: VideoDetailData(
+          aid: 42,
+          bvid: 'fixture',
+          pic: '',
+          title: 'repeat',
+        ),
+        videoQuality: VideoQuality.fromCode(80),
+        audioQuality: AudioQuality.k192,
+        audioOnly: true,
+      );
+    }
+    await _until(() => service.downloadList.isNotEmpty);
+    await service.readEntryMetadata(folder.path);
+    expect(adapter.preparations, [16]);
+    expect(service.waitDownloadQueue, isEmpty);
+    expect(service.downloadList, hasLength(1));
+    expect(service.downloadList.single.audioOnly, isTrue);
+  });
+
+  test('retired pause from A cannot cancel B while A drains', () async {
+    final a = await add(20), b = await add(21);
+    adapter.stallVideo = true;
+    await service.queueDownload(a);
+    await _until(() => adapter.pausedStream.hasListener);
+    final first = adapter;
+    adapter = _Adapter()..blockFirst = true;
+    Request.dio.httpClientAdapter = adapter;
+    final switching = service.queueDownload(b);
+    final pause = service.cancelDownload(isDelete: false, downloadNext: false);
+    await pause;
+    adapter.release();
+    await switching;
+    await _until(() => b.isCompleted || b.status == DownloadStatus.pause);
+    expect(first.pausedStream.hasListener, isFalse);
+    expect(a.status, DownloadStatus.pause);
+    expect(b.isCompleted, isTrue);
+    expect(service.downloadList.single, same(b));
+  });
+
+  test(
+    'failed audio cancels a stalled video and exposes one retryable entry',
+    () async {
+      final a = await add(20);
+      adapter
+        ..stallVideo = true
+        ..badAudio = true;
+      await service.queueDownload(a);
+      await _until(() => a.status == DownloadStatus.failDownloadAudio);
+      expect(adapter.pausedStream.hasListener, isFalse);
+      expect(service.waitDownloadQueue.single, same(a));
+      expect(
+        (await service.readEntryMetadata(a.entryDirPath))?['is_completed'],
+        isFalse,
+      );
+      expect(service.downloadList, isEmpty);
+    },
+  );
+
+  test(
+    'a sibling with the same title and CID cannot cancel another task',
+    () async {
+      final a = await add(22), other = await add(22, aid: 50);
+      adapter.stallVideo = true;
+      await service.queueDownload(a);
+      await _until(() => adapter.pausedStream.hasListener);
+      await service.deleteDownload(entry: other, removeQueue: true);
+      expect(service.curDownload.value, same(a));
+      expect(service.waitDownloadQueue.single, same(a));
+      expect(adapter.pausedStream.hasListener, isTrue);
+      expect(File('${a.entryDirPath}/entry.json').existsSync(), isTrue);
+      expect(Directory(other.entryDirPath).existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'a late subtitle cannot write into a replacement with the same path',
+    () async {
+      final old = await add(23, done: true);
+      final started = Completer<void>();
+      adapter.playInfo = (_) async => _json({
+        'subtitle': {
+          'subtitles': [
+            {
+              'id': 22,
+              'lan': 'zh',
+              'lan_doc': '中文',
+              'subtitle_url': 'https://fixture.invalid/test.sub',
+            },
+          ],
+        },
+      });
+      adapter.subtitle = (_) async {
+        started.complete();
+        await adapter.delayed.future;
+        return ResponseBody.fromString('{"body":[]}', 200);
+      };
+      final saving = service.updatePlayInfo(old);
+      await started.future.timeout(const Duration(seconds: 3));
+      await service.deletePage(pageDirPath: old.pageDirPath);
+      final current = await add(23);
+      adapter.release();
+      expect(await saving, isFalse);
+      expect(
+        Directory('${current.entryDirPath}/${PathUtils.subtitleDir}')
+            .existsSync(),
+        isFalse,
+      );
+      expect(
+        (await service.readEntryMetadata(current.entryDirPath))?['subtitles'],
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'an externally replaced record cannot be deleted or lose its resume point',
+    () async {
+      final old = await add(24, done: true);
+      await GStorage.watchProgress.put('24', 7000);
+      final file = File('${old.entryDirPath}/entry.json');
+      final replacement = jsonEncode(old.toJson()..['time_create_stamp'] = 77);
+      await file.writeAsString(replacement);
+      await service.deletePage(pageDirPath: old.pageDirPath);
+      expect(file.existsSync(), isTrue);
+      expect(await file.readAsString(), replacement);
+      expect(GStorage.watchProgress.get('24'), 7000);
+      expect(service.downloadList.single, same(old));
+    },
+  );
+
+  test(
+    'completed deletion removes its own progress only after success',
+    () async {
+      final old = await add(25, done: true), sibling = await add(26);
+      await GStorage.watchProgress.putAll({'25': 7500, '26': 3400});
+      await service.deletePage(pageDirPath: old.pageDirPath);
+      expect(GStorage.watchProgress.get('25'), isNull);
+      expect(GStorage.watchProgress.get('26'), 3400);
+      expect(File('${sibling.entryDirPath}/entry.json').existsSync(), isTrue);
+    },
+  );
+
+  test('a held Windows record never leaves a missing directory advertised as complete', () async {
+    final a = await add(27, done: true);
+    final file = File('${a.entryDirPath}/entry.json');
+    final handle = await file.open();
+    try {
+      await service.deleteDownload(entry: a, removeList: true);
+      expect(service.downloadList.isNotEmpty, file.existsSync());
+      expect(
+        Directory(a.pageDirPath).existsSync() &&
+            Directory(a.pageDirPath)
+                .listSync()
+                .any((e) => e.path.contains('.pilidesk-delete-')),
+        isFalse,
+      );
+    } finally {
+      await handle.close();
+    }
+    if (file.existsSync()) {
+      await service.deleteDownload(entry: a, removeList: true);
+    }
+    expect(service.downloadList, isEmpty);
+    expect(file.existsSync(), isFalse);
+  }, skip: !Platform.isWindows);
+
+  test(
+    'a truncated primary file cannot be offered as a full offline source',
+    () async {
+      final a = await add(28, done: true);
+      final file = File(FileSource.fromEntry(a).videoSource);
+      await file.create(recursive: true);
+      await file.writeAsBytes([1, 2]);
+      service.initDownloadList();
+      await service.waitForInitialization;
+      expect(service.downloadList, isEmpty);
+      expect(service.waitDownloadQueue.single.isCompleted, isFalse);
+      expect(await file.readAsBytes(), [1, 2]);
+    },
+  );
+
+  test('a subscriber can detach during completion without losing the remaining notifications', () async {
+    final a = await add(29);
+    var calls = 0;
+    void first() {
+      service.flagNotifier.remove(first);
+    }
+
+    service.flagNotifier
+      ..add(first)
+      ..add(() {
+        calls++;
+      });
+    await service.queueDownload(a);
+    await _until(() => a.isCompleted);
+    expect(calls, 1);
+    expect(service.downloadList.single, same(a));
+  });
+  test('Windows search retains a locked result and its progress, then deletes the same row after unlock', () async {
+    final old = await add(31, done: true);
+    final file = File(FileSource.fromEntry(old).videoSource);
+    await file.create(recursive: true);
+    await file.writeAsBytes([1, 2, 3, 4]);
+    await GStorage.watchProgress.put('31', 7000);
+    Get.put(service);
+    addTearDown(Get.reset);
+    await service.waitForInitialization;
+    final row = service.downloadList.single;
+    final search = DownloadSearchController()..editController.text = 'same';
+    addTearDown(search.onClose);
+    await search.queryData();
+    expect(search.list.single, same(row));
+    final handle = await File('${old.entryDirPath}/entry.json').open();
+    try {
+      search.onRemoveSingle(0, row);
+      // The lifecycle lock provides a barrier after the delete attempt.
+      await service.cancelDownload(isDelete: true, downloadNext: false);
+      expect(search.list.single, same(row));
+      expect(service.downloadList.single, same(row));
+      expect(GStorage.watchProgress.get('31'), 7000);
+    } finally {
+      await handle.close();
+    }
+    search.onRemoveSingle(0, row);
+    await service.cancelDownload(isDelete: true, downloadNext: false);
+    await Future<void>.delayed(Duration.zero);
+    expect(search.list, isEmpty);
+    expect(service.downloadList, isEmpty);
+    expect(GStorage.watchProgress.get('31'), isNull);
+  }, skip: !Platform.isWindows);
+
+  test(
+    'pause saves bytes that arrived inside the throttled UI interval',
+    () async {
+      final a = await add(32);
+      adapter.stallVideo = true;
+      await service.queueDownload(a);
+      await _until(() => adapter.pausedStream.hasListener);
+      final file = File('${a.entryDirPath}/80/${PathUtils.videoNameType2}');
+      adapter.pausedStream
+        ..add(Uint8List.fromList([1]))
+        ..add(Uint8List.fromList([2, 3]));
+      await _until(() => file.existsSync() && file.lengthSync() == 3);
+      await service.cancelDownload(isDelete: false, downloadNext: false);
+      expect(a.status, DownloadStatus.pause);
+      expect(a.downloadedBytes, 3);
+      expect(
+        (await service.readEntryMetadata(a.entryDirPath))?['downloaded_bytes'],
+        3,
+      );
+      expect(await file.readAsBytes(), [1, 2, 3]);
+    },
+  );
+
+  test('closing the service retires preparation before any media IO', () async {
+    final a = await add(33);
+    adapter.blockFirst = true;
+    final started = service.queueDownload(a);
+    await _until(() => adapter.preparations.isNotEmpty);
+    service.onClose();
+    adapter.release();
+    await started;
+    await service.cancelDownload(isDelete: true, downloadNext: false);
+    expect(adapter.transfers, isEmpty);
+    expect(Directory('${a.entryDirPath}/64').existsSync(), isFalse);
+    expect(a.isCompleted, isFalse);
+  });
+
+  test('completion waits for the previous terminal callback when a new download is enqueued', () async {
+    final a = await add(34), b = await add(35), c = await add(36);
+    var completions = 0;
+    service.flagNotifier.add(() {
+      completions++;
+      if (completions == 1) unawaited(service.queueDownload(c));
+    });
+    await service.queueDownload(a);
+    await _until(() => service.downloadList.length == 3);
+    expect(adapter.preparations, [34, 36, 35]);
+    expect(service.downloadList, [b, c, a]);
+    expect(completions, 3);
+    expect(service.waitDownloadQueue, isEmpty);
+    expect(service.curDownload.value, isNull);
+  });
+
+  test('deleting a page leaves an unknown sibling directory intact', () async {
+    final a = await add(37, done: true);
+    final other = File('${a.pageDirPath}/notes/entry.json');
+    await other.create(recursive: true);
+    await other.writeAsString('unrelated');
+    await service.deletePage(pageDirPath: a.pageDirPath);
+    expect(await other.readAsString(), 'unrelated');
+    expect(Directory(a.entryDirPath).existsSync(), isFalse);
+  });
+
+  test('a completed transfer cannot be overwritten when its record changes on disk', () async {
+    final a = await add(38);
+    adapter.stallVideo = true;
+    await service.queueDownload(a);
+    await _until(() => adapter.pausedStream.hasListener);
+    await service.readEntryMetadata(a.entryDirPath);
+    final file = File('${a.entryDirPath}/entry.json');
+    final replacement = jsonEncode(a.toJson()..['time_create_stamp'] = 99);
+    await file.writeAsString(replacement);
+    adapter.pausedStream.add(Uint8List.fromList([1, 2, 3, 4]));
+    await adapter.pausedStream.close();
+    await _until(() => !a.status.isDownloading);
+    expect(a.status, DownloadStatus.failDownload);
+    expect(service.downloadList, isEmpty);
+    expect(await file.readAsString(), replacement);
+  });
+
+  for (final waitForHeaders in [false, true]) {
+    test(
+      'a replaced record cannot receive old media (headers=$waitForHeaders)',
+      () async {
+        final a = await add(39);
+        final started = Completer<void>();
+        service.cachePlayInfo = !waitForHeaders;
+        adapter.noAudio = true;
+        if (waitForHeaders) {
+          adapter.beforeMedia = () async {
+            started.complete();
+            await adapter.delayed.future;
+          };
+        } else {
+          adapter.playInfo = (_) async => _json({
+            'subtitle': {
+              'subtitles': [
+                {
+                  'id': 22,
+                  'lan': 'zh',
+                  'lan_doc': '中文',
+                  'subtitle_url': 'https://fixture.invalid/test.sub',
+                },
+              ],
+            },
+          });
+          adapter.subtitle = (_) async {
+            started.complete();
+            await adapter.delayed.future;
+            return ResponseBody.fromString('{"body":[]}', 200);
+          };
+        }
+        final running = service.queueDownload(a);
+        await started.future.timeout(const Duration(seconds: 3));
+        final file = File('${a.entryDirPath}/entry.json');
+        final replacement = jsonEncode(a.toJson()..['time_create_stamp'] = 123);
+        await file.writeAsString(replacement);
+        final original = File(FileSource.fromEntry(a).videoSource);
+        await original.writeAsBytes([91, 92]);
+        adapter.release();
+        await running;
+        await _until(() => !a.status.isDownloading);
+        expect(await original.readAsBytes(), [91, 92]);
+        expect(await file.readAsString(), replacement);
+        expect(a.isCompleted, isFalse);
+        expect(service.waitDownloadQueue.single, same(a));
+        if (!waitForHeaders) expect(adapter.transfers, isEmpty);
+      },
+    );
+  }
+}

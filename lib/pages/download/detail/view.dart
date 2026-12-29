@@ -14,7 +14,6 @@ import 'package:PiliPlus/pages/download/download/controller.dart';
 import 'package:PiliPlus/pages/download/download_action_mixin.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/grid.dart';
-import 'package:PiliPlus/utils/storage.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:material_ui/material_ui.dart'
@@ -143,21 +142,12 @@ class _DownloadDetailPageState extends State<DownloadDetailPage>
                           downloadService: downloadService,
                           showTitle: false,
                           onDelete: () async {
-                            if (_downloadItems.length == 1) {
-                              await _closeSub();
-                              await downloadService.deletePage(
-                                pageDirPath: entry.pageDirPath,
-                              );
-                              if (mounted) {
-                                Get.back();
-                              }
-                            } else {
-                              downloadService.deleteDownload(
-                                entry: entry,
-                                removeList: true,
-                              );
-                            }
-                            GStorage.watchProgress.delete(entry.cid.toString());
+                            final last = _downloadItems.length == 1;
+                            final removed = await downloadService.deleteDownload(
+                              entry: entry,
+                              removeList: true,
+                            );
+                            if (removed && last && mounted) Get.back();
                           },
                           controller: this,
                         );
@@ -184,11 +174,7 @@ class _DownloadDetailPageState extends State<DownloadDetailPage>
         SmartDialog.showLoading();
         final allChecked = this.allChecked.toList();
         final isDeleteAll = allChecked.length == _downloadItems.length;
-        await Future.wait([
-          if (isDeleteAll) _closeSub(),
-          GStorage.watchProgress.deleteAll(
-            allChecked.map((e) => e.cid.toString()),
-          ),
+        final removed = await Future.wait([
           for (final entry in allChecked)
             downloadService.deleteDownload(
               entry: entry,
@@ -197,7 +183,7 @@ class _DownloadDetailPageState extends State<DownloadDetailPage>
             ),
         ]);
         downloadService.flagNotifier.refresh();
-        if (isDeleteAll) {
+        if (isDeleteAll && !removed.contains(false)) {
           SmartDialog.dismiss();
           if (mounted) {
             Get.back();

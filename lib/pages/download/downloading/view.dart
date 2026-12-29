@@ -73,7 +73,7 @@ class _DownloadingPageState extends State<DownloadingPage>
                       itemCount: _waitDownloadQueue.length,
                       itemBuilder: (context, index) {
                         final entry = _waitDownloadQueue[index];
-                        final isCurr = entry.cid == _downloadService.curCid;
+                        final isCurr = _downloadService.isCurrent(entry);
                         return DetailItem(
                           entry: entry,
                           downloadService: _downloadService,
@@ -82,9 +82,7 @@ class _DownloadingPageState extends State<DownloadingPage>
                           onDelete: () => _downloadService.deleteDownload(
                             entry: entry,
                             removeQueue: true,
-                            downloadNext:
-                                isCurr &&
-                                entry.status == DownloadStatus.downloading,
+                            downloadNext: isCurr && entry.status.isDownloading,
                           ),
                           controller: this,
                         );
@@ -108,18 +106,17 @@ class _DownloadingPageState extends State<DownloadingPage>
       title: const Text('确定删除选中视频？'),
       onConfirm: () async {
         SmartDialog.showLoading();
-        final allChecked = this.allChecked.toSet();
+        final allChecked = this.allChecked.toList();
         final isDownloading =
-            _downloadService.curDownload.value?.status ==
-            DownloadStatus.downloading;
+            _downloadService.curDownload.value?.status.isDownloading == true;
         for (final entry in allChecked) {
           await _downloadService.deleteDownload(
             entry: entry,
+            removeQueue: true,
             refresh: false,
             downloadNext: false,
           );
         }
-        _downloadService.waitDownloadQueue.removeWhere(allChecked.contains);
         if (isDownloading && _downloadService.curDownload.value == null) {
           _downloadService.nextDownload();
         }

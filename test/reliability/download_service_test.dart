@@ -374,4 +374,45 @@ void main() {
     expect(media.video.hasListener, isFalse);
     expect(media.audio.hasListener, isFalse);
   });
+
+  test('a blocked metadata refresh reports failure and retains the last committed segments', () async {
+    expect(await service.updateUgcSegments(entry), isTrue);
+    final file = File.fromUri(dir.uri.resolve('entry.json'));
+    final before = await file.readAsString();
+    final segments = entry.segments;
+    final handle = await file.open();
+    try {
+      expect(await service.updateUgcSegments(entry), isFalse);
+      expect(entry.segments, same(segments));
+      expect(await file.readAsString(), before);
+    } finally {
+      await handle.close();
+    }
+    expect(await service.updateUgcSegments(entry), isTrue);
+    expect(
+      (await service.readEntryMetadata(entry.entryDirPath))?['segments'],
+      entry.toJson()['segments'],
+    );
+  }, skip: !Platform.isWindows);
+
+  test(
+    'a truncated video cannot be certified when audio finishes later',
+    () async {
+      await finish(media.video, [1, 2, 3, 4]);
+      await _until(() => entry.status == DownloadStatus.audioDownloading);
+      final file = File.fromUri(
+        dir.uri.resolve('80/${PathUtils.videoNameType2}'),
+      );
+      await file.writeAsBytes([1]);
+      await finish(media.audio, [5, 6, 7]);
+      await _until(() => !entry.status.isDownloading);
+      expect(entry.isCompleted, isFalse);
+      expect(service.downloadList, isEmpty);
+      expect(
+        (await service.readEntryMetadata(entry.entryDirPath))?['is_completed'],
+        isFalse,
+      );
+      expect(await file.readAsBytes(), [1]);
+    },
+  );
 }

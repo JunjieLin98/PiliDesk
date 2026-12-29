@@ -11,6 +11,7 @@ import 'package:PiliPlus/utils/accounts.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:PiliPlus/utils/video_utils.dart';
 import 'package:collection/collection.dart';
+import 'package:dio/dio.dart' show CancelToken;
 
 abstract final class DownloadHttp {
   static const String referer = "https://www.bilibili.com/";
@@ -21,6 +22,7 @@ abstract final class DownloadHttp {
     SourceInfo? source,
     PageInfo? pageData,
     EpInfo? ep,
+    CancelToken? cancelToken,
   }) async {
     final isLogin = Accounts.get(AccountType.video).isLogin;
     final res = await VideoHttp.videoUrl(
@@ -37,7 +39,10 @@ abstract final class DownloadHttp {
         _ => VideoType.ugc,
       },
       voiceBalance: true,
+      cancelToken: cancelToken,
     );
+    // Do not mutate the shared entry after its preparation was retired.
+    if (cancelToken?.isCancelled == true) throw DownloadStatus.pause;
     if (res case Success(:final response)) {
       final dash = response.dash;
 
@@ -62,6 +67,8 @@ abstract final class DownloadHttp {
         final videoUrl = VideoUtils.getCdnUrl(videoDash.playUrls);
 
         entry
+          ..mediaType = 2
+          ..hasDashAudio = false
           ..typeTag = targetQuality.toString()
           ..videoQuality = targetQuality
           ..preferedVideoQuality = targetQuality
@@ -139,7 +146,10 @@ abstract final class DownloadHttp {
         if (entry.audioOnly) {
           throw DownloadStatus.noAudioFile;
         }
-        final first = response.durl!.first;
+        // FileSource has a single MP4 path. A first fragment alone must
+        // never certify an entire multipart video.
+        if (response.durl?.length != 1) throw DownloadStatus.failPlayUrl;
+        final first = response.durl!.single;
         final List<Type1Segment> segmentList = [
           Type1Segment(
             backupUrls: [],
@@ -160,6 +170,7 @@ abstract final class DownloadHttp {
 
         entry
           ..mediaType = 1
+          ..hasDashAudio = false
           ..typeTag = targetVideoQa.toString()
           ..videoQuality = targetVideoQa
           ..preferedVideoQuality = targetVideoQa

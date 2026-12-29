@@ -16,6 +16,15 @@ class DownloadManager {
   final String path;
   final void Function(int, int)? onReceiveProgress;
   final void Function([Object? error]) onDone;
+  // A directory can change hands while the CDN is resolving the request.
+  final Future<void> Function()? beforeWrite;
+  int? _completedBytes;
+
+  void verifyCompletedFile() {
+    if (_completedBytes == null || File(path).lengthSync() != _completedBytes) {
+      throw const FileSystemException('Completed stream changed on disk');
+    }
+  }
 
   DownloadStatus _status = DownloadStatus.downloading;
 
@@ -29,6 +38,7 @@ class DownloadManager {
     required this.path,
     required this.onReceiveProgress,
     required this.onDone,
+    this.beforeWrite,
   }) {
     task = _start();
   }
@@ -148,6 +158,10 @@ class DownloadManager {
         if (response.statusCode == 200 && (range.isNotEmpty || length == 0)) {
           throw const FormatException('Invalid full media response');
         }
+        if (beforeWrite case final check?) {
+          await check();
+          _checkCancelled();
+        }
         if (response.statusCode == 416) {
           final advertised = int.tryParse(
             _unsatisfiedRange.firstMatch(range)?.group(1) ?? '',
@@ -162,6 +176,7 @@ class DownloadManager {
             _checkCancelled();
             onReceiveProgress?.call(existing, existing);
             _checkCancelled();
+            _completedBytes = existing;
             _status = DownloadStatus.completed;
             break;
           }
@@ -215,7 +230,9 @@ class DownloadManager {
         sink = file.openWrite(
           mode: append ? FileMode.writeOnlyAppend : FileMode.writeOnly,
         );
-        if (!append) onReceiveProgress?.call(0, expectedTotal ?? 0);
+        // On a verified resume the first durable bytes already belong to
+        // this representation, even before the server sends a new chunk.
+        onReceiveProgress?.call(received, expectedTotal ?? 0);
         int? lastUpdate;
         unconsumed = null; // await-for owns and cancels the stream on failure.
         await for (final chunk in body.stream) {
@@ -253,6 +270,7 @@ class DownloadManager {
         }
         onReceiveProgress?.call(received, expectedTotal ?? received);
         _checkCancelled();
+        _completedBytes = received;
         _status = DownloadStatus.completed;
         break;
       }

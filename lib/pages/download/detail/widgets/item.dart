@@ -254,7 +254,7 @@ class DetailItem extends StatelessWidget {
           } else {
             final curDownload = downloadService.curDownload.value;
             if (curDownload != null &&
-                curDownload.cid == cid &&
+                identical(curDownload, entry) &&
                 curDownload.status.isDownloading) {
               downloadService.cancelDownload(
                 isDelete: false,
@@ -434,7 +434,8 @@ class DetailItem extends StatelessWidget {
                                     () {
                                       final curDownload =
                                           downloadService.curDownload.value;
-                                      if (curDownload != null) {
+                                      if (curDownload != null &&
+                                          identical(curDownload, entry)) {
                                         final status = curDownload.status;
                                         final color = status != .pause
                                             ? theme.colorScheme.primary

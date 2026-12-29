@@ -21,7 +21,6 @@ import 'package:PiliPlus/pages/download/search/view.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:PiliPlus/utils/grid.dart';
-import 'package:PiliPlus/utils/storage.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
@@ -211,7 +210,7 @@ class _DownloadPageState extends State<DownloadPage>
                 Obx(() {
                   final entry =
                       downloadService.waitDownloadQueue.firstWhereOrNull(
-                        (e) => e.cid == downloadService.curCid,
+                        downloadService.isCurrent,
                       ) ??
                       downloadService.waitDownloadQueue.firstOrNull;
                   if (entry != null) {
@@ -290,15 +289,10 @@ class _DownloadPageState extends State<DownloadPage>
                                 progress: _progress,
                                 downloadService: downloadService,
                                 showTitle: true,
-                                onDelete: () {
-                                  downloadService.deleteDownload(
-                                    entry: entry,
-                                    removeList: true,
-                                  );
-                                  GStorage.watchProgress.delete(
-                                    entry.cid.toString(),
-                                  );
-                                },
+                                onDelete: () => downloadService.deleteDownload(
+                                  entry: entry,
+                                  removeList: true,
+                                ),
                                 checked: season.checked,
                                 onSelect: (_) => _controller.onSelect(season),
                                 controller: _controller,
