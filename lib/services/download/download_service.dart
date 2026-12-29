@@ -111,8 +111,11 @@ class DownloadService extends GetxService {
           !run.committed &&
           !run.scope.current &&
           !run.cancel.isCancelled) {
-        // Release a preparation waiter even when a provider cannot cancel.
+        // Signal both media streams now, even if a directory scan holds the
+        // lifecycle lock. _retire joins these same tasks before saving progress.
         run.cancel.cancel();
+        unawaited(run.video?.cancel(isDelete: false));
+        unawaited(run.audio?.cancel(isDelete: false));
       }
       unawaited(
         _downloadLock.synchronized(() async {

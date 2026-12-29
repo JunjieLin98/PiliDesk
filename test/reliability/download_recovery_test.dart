@@ -53,6 +53,7 @@ class _Adapter implements HttpClientAdapter {
   bool noAudio = false;
   bool badAudio = false;
   bool stallVideo = false;
+  bool stallAudio = false;
   final pausedStream = StreamController<Uint8List>();
   Future<ResponseBody> Function(RequestOptions)? playInfo, subtitle;
   @override
@@ -67,7 +68,7 @@ class _Adapter implements HttpClientAdapter {
       await beforeMedia?.call();
       final video = req.uri.path.endsWith('video.bin');
       if (truncatedMp4) return ResponseBody.fromBytes([1, 2], 200, headers: {});
-      if (stallVideo && video) {
+      if (video ? stallVideo : stallAudio) {
         return ResponseBody(
           pausedStream.stream,
           200,
@@ -1729,4 +1730,57 @@ void main() {
       Accounts.accountMode[AccountType.video.index] = saved;
     }
   }, skip: !Platform.isWindows);
+
+  for (final audio in [false, true]) {
+    test(
+      'account scope stops the actual sink before a path scan unlocks audio=$audio',
+      () async {
+        final saved = Accounts.video;
+        Accounts.accountMode[AccountType.video.index] = accountFixture(111);
+        final scan = _BlockedScan()..cachePlayInfo = false;
+        service = scan;
+        final a = await add(107);
+        final destination = await root.createTemp('slow-scan-');
+        await Directory.fromUri(destination.uri.resolve('page/part/'))
+            .create(recursive: true);
+        adapter
+          ..stallVideo = !audio
+          ..stallAudio = audio;
+        await service.queueDownload(a);
+        await _until(() => adapter.pausedStream.hasListener);
+        final source = FileSource.fromEntry(a);
+        final media = File(audio ? source.audioSource! : source.videoSource);
+        final switching = service.switchDownloadPath(destination.path);
+        try {
+          await scan.scanning.future.timeout(const Duration(seconds: 4));
+          Accounts.accountMode[AccountType.video.index] = accountFixture(222);
+          adapter.pausedStream.add(Uint8List.fromList([1, 2]));
+          await _until(
+            () => !adapter.pausedStream.hasListener || media.lengthSync() > 0,
+          );
+          expect(media.lengthSync(), 0);
+          expect(adapter.pausedStream.hasListener, isFalse);
+        } finally {
+          scan.release.complete();
+          await switching;
+          Accounts.accountMode[AccountType.video.index] = saved;
+        }
+        await _until(() => a.status == DownloadStatus.pause);
+        expect(a.isCompleted, isFalse);
+        expect(service.downloadList, isEmpty);
+      },
+    );
+  }
+}
+
+class _BlockedScan extends DownloadService {
+  final scanning = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<Map<String, dynamic>?> readEntryMetadata(String entryDirPath) async {
+    scanning.complete();
+    await release.future;
+    throw const FileSystemException('offline destination unavailable');
+  }
 }
