@@ -46,9 +46,9 @@ class DesktopHeader extends SingleChildRenderObjectWidget {
 }
 
 class _RenderDesktopHeader extends RenderProxyBox {
-  _RenderDesktopHeader({
-    this._onPanStart,
-  });
+  _RenderDesktopHeader({VoidCallback? onPanStart}) {
+    this.onPanStart = onPanStart;
+  }
 
   bool _hitTestSelf = false;
   VoidCallback? _onPanStart;
