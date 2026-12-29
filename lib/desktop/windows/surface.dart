@@ -23,6 +23,25 @@ abstract final class DeskSurface {
       Color(c.brightness == Brightness.dark ? 0xfff0b5cd : 0xffaa3867);
   static Color track(ColorScheme c) =>
       Color(c.brightness == Brightness.dark ? 0xff684859 : 0xffe0c5d0);
+  static const _desktopFont = 'Segoe UI Variable Text';
+  static const _desktopFallback = [
+    'Segoe UI',
+    'Microsoft YaHei UI',
+    'Microsoft YaHei',
+  ];
+
+  static bool _hasExplicitFont(ThemeData theme) {
+    final style = theme.textTheme.bodyMedium;
+    final base = ThemeData(
+      platform: theme.platform,
+      brightness: theme.brightness,
+      useMaterial3: theme.useMaterial3,
+    ).textTheme.bodyMedium;
+    return theme.appBarTheme.titleTextStyle?.fontFamily != null ||
+        (style?.fontFamilyFallback?.isNotEmpty ?? false) ||
+        style?.fontFamily != base?.fontFamily;
+  }
+
   static ThemeData theme(BuildContext context, {bool cinema = false}) {
     final original = Theme.of(context);
     if (MediaQuery.highContrastOf(context)) return original;
@@ -31,6 +50,8 @@ abstract final class DeskSurface {
         ? ThemeData.dark()
         : original;
     final scheme = source.colorScheme;
+    final customFont = _hasExplicitFont(original);
+    final title = original.appBarTheme.titleTextStyle;
     final canvas = Color(dark ? 0xff111416 : 0xfffdfdfd);
     final panel = Color(dark ? 0xff181c1f : 0xfff5f7f8);
     final edge = Color(dark ? 0xff2c3337 : 0xffe1e6e8);
@@ -46,13 +67,9 @@ abstract final class DeskSurface {
       dividerColor: edge,
       primaryColor: accent,
       focusColor: Color(dark ? 0xfff8c7da : 0xffa33764).withValues(alpha: .19),
-      textTheme: source.textTheme.apply(
-        fontFamily: 'Segoe UI Variable Text',
-        fontFamilyFallback: const [
-          'Segoe UI',
-          'Microsoft YaHei UI',
-          'Microsoft YaHei',
-        ],
+      textTheme: original.textTheme.apply(
+        fontFamily: customFont ? null : _desktopFont,
+        fontFamilyFallback: customFont ? null : _desktopFallback,
         bodyColor: ink,
         displayColor: ink,
       ),
@@ -60,6 +77,11 @@ abstract final class DeskSurface {
         backgroundColor: canvas,
         foregroundColor: ink,
         surfaceTintColor: Colors.transparent,
+        titleTextStyle: title?.copyWith(
+          color: ink,
+          fontFamily: customFont ? null : _desktopFont,
+          fontFamilyFallback: customFont ? null : _desktopFallback,
+        ),
       ),
       colorScheme: scheme.copyWith(
         surface: canvas,

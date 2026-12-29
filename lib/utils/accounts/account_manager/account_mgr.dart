@@ -27,6 +27,17 @@ class AccountManager extends Interceptor {
 
   // Refresh responses may carry new credentials prior to validation and
   // server confirmation. The refresh transaction owns their publication.
+  // Only clear identity headers previously applied by this interceptor.
+  // A fresh third-party request can still carry caller-owned authorization.
+  static const _grpcAppliedKey = '_piliGrpcIdentityApplied';
+  static const _grpcIdentity = {
+    'authorization',
+    'buvid',
+    'x-bili-fawkes-req-bin',
+    'x-bili-device-bin',
+    'x-bili-metadata-bin',
+  };
+
   static const deferCookiePersistenceKey = '_piliDeferCookiePersistence';
 
   static bool _isAccountOrigin(Uri uri) =>
@@ -54,6 +65,11 @@ class AccountManager extends Interceptor {
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (options.extra.remove(_grpcAppliedKey) == true) {
+      options.headers.removeWhere(
+        (key, _) => _grpcIdentity.contains(key.toLowerCase()),
+      );
+    }
     final path = options.path;
     // Account credentials are for HTTPS Bilibili origins only. Direct CDN,
     // third-party and deceptive suffix hosts must not bind the main account.
@@ -83,7 +99,11 @@ class AccountManager extends Interceptor {
     final isApp = _isAppOrigin(options.uri);
 
     if (isApp && options.responseType == ResponseType.bytes) {
+      options.headers.removeWhere(
+        (key, _) => _grpcIdentity.contains(key.toLowerCase()),
+      );
       options.headers.addAll(account.grpcHeaders);
+      options.extra[_grpcAppliedKey] = true;
       return handler.next(options);
     }
 
