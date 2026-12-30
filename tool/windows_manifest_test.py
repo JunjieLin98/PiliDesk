@@ -26,6 +26,9 @@ class ManifestTests(unittest.TestCase):
         self.assertIn('PiliDeskApplicationDataDirectory()', main)
         self.assertNotIn('DartProject project(L"data")', main)
         self.assertLess(main.index('PiliDeskConfigureDllSearch()'), main.index('flutter::DartProject'))
+        preload = main.index('if (!PiliDeskPreloadWindowApi())')
+        self.assertLess(main.index('PiliDeskConfigureDllSearch()'), preload)
+        self.assertLess(preload, main.index('flutter::DartProject'))
         self.assertIn('/DEPENDENTLOADFLAG:0xA00', link)
 
     def test_shortcuts_and_postinstall_start_in_the_application_directory(self):

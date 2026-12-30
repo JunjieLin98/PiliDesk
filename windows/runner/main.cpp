@@ -2,6 +2,8 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <cstdio>
+
 #include "flutter_window.h"
 #include "launch_policy.h"
 #include "utils.h"
@@ -35,6 +37,13 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
     CreateAndAttachConsole();
+  }
+
+  if (!PiliDeskPreloadWindowApi()) {
+    std::fprintf(stderr, "PiliDesk: cnativeapi.dll unavailable (%lu)\n",
+                 ::GetLastError());
+    ::CloseHandle(singleton);
+    return EXIT_FAILURE;
   }
 
   // Initialize COM, so that it is available for use in the library and/or
